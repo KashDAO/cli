@@ -22,7 +22,7 @@ import {
 import { parsePositiveInt, readGlobals } from '../../utils/global-options.js';
 import { log, print, printJson, writeNdjson } from '../../utils/output.js';
 
-import type { MarketResource, MarketStatus } from '@kashdao/sdk';
+import type { ListMarketsParams, MarketResource } from '@kashdao/sdk';
 
 type ListOptions = {
   status?: string;
@@ -32,7 +32,13 @@ type ListOptions = {
   ndjson?: boolean;
 };
 
-const ALLOWED_STATUSES: ReadonlySet<MarketStatus> = new Set(['UNSEEDED', 'ACTIVE', 'RESOLVED']);
+/**
+ * A `--status` filter value. The SDK's `MarketStatus` is open (a status the
+ * API adds parses), but a filter is a request value and stays closed.
+ */
+type StatusFilter = NonNullable<ListMarketsParams['status']>;
+
+const ALLOWED_STATUSES: readonly StatusFilter[] = ['UNSEEDED', 'ACTIVE', 'RESOLVED'];
 
 export const listMarketsCommand = new Command('list')
   .description('List markets.')
@@ -158,13 +164,14 @@ function renderTable(markets: readonly MarketResource[]): void {
   print(table.toString());
 }
 
-function normaliseStatus(value: string): MarketStatus {
-  const upper = value.toUpperCase() as MarketStatus;
-  if (!ALLOWED_STATUSES.has(upper)) {
+function normaliseStatus(value: string): StatusFilter {
+  const upper = value.toUpperCase();
+  const status = ALLOWED_STATUSES.find((allowed) => allowed === upper);
+  if (status === undefined) {
     throw new CliValidationError(
       `Unknown market status "${value}".`,
       'Allowed: UNSEEDED, ACTIVE, RESOLVED.'
     );
   }
-  return upper;
+  return status;
 }

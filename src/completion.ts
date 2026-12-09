@@ -26,6 +26,8 @@ const COMMANDS: Record<string, string[]> = {
   quote: ['buy', 'sell'],
   trade: ['buy', 'sell', 'status', 'list', 'confirm'],
   portfolio: ['show', 'positions'],
+  conversations: ['start', 'send', 'show', 'messages', 'list'],
+  requests: ['list', 'show', 'quote', 'submit', 'withdraw', 'watch'],
   webhooks: ['list', 'rotate-secret', 'redeliver', 'verify', 'replay'],
   config: ['show', 'set', 'profiles', 'use', 'remove', 'reset', 'export', 'import'],
   health: [],

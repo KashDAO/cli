@@ -14,14 +14,14 @@ import {
   formatWad,
   shortId,
 } from '../../utils/formatting.js';
-import { readGlobals } from '../../utils/global-options.js';
+import { accountOption, actsForAccount, readGlobals } from '../../utils/global-options.js';
 import { log, print, printJson } from '../../utils/output.js';
 
 type PositionsOptions = {
   market?: string;
 };
 
-export const positionsCommand = new Command('positions')
+export const positionsCommand = actsForAccount(new Command('positions'))
   .description('List active positions.')
   .option('-m, --market <id>', 'filter by market id')
   .addHelpText(
@@ -39,7 +39,8 @@ Examples:
     try {
       const { client } = await buildClient({ requireAuth: true, globals });
       positions = await client.portfolio.positions(
-        options.market === undefined ? {} : { marketId: options.market }
+        options.market === undefined ? {} : { marketId: options.market },
+        accountOption(globals)
       );
     } catch (cause) {
       throw toCliError(cause);

@@ -8,10 +8,10 @@ import { Command } from 'commander';
 import { toCliError } from '../../errors.js';
 import { buildClient } from '../../utils/client.js';
 import { formatAddress, formatUsdcAtomic } from '../../utils/formatting.js';
-import { readGlobals } from '../../utils/global-options.js';
+import { accountOption, actsForAccount, readGlobals } from '../../utils/global-options.js';
 import { print, printJson, style } from '../../utils/output.js';
 
-export const showPortfolioCommand = new Command('show')
+export const showPortfolioCommand = actsForAccount(new Command('show'))
   .description('Show the aggregate portfolio summary.')
   .addHelpText(
     'after',
@@ -26,7 +26,7 @@ Examples:
     let portfolio;
     try {
       const { client } = await buildClient({ requireAuth: true, globals });
-      portfolio = await client.portfolio.get();
+      portfolio = await client.portfolio.get(accountOption(globals));
     } catch (cause) {
       throw toCliError(cause);
     }

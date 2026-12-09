@@ -14,12 +14,16 @@
  *   3. **SDK overrides** — `--base-url`, `--max-retries`, `--timeout-ms`.
  *      Per-invocation overrides for the SDK config; useful for CI
  *      matrix builds and ad-hoc staging tests.
+ *   4. **Acting account** — `--account`. The partner account a partner
+ *      key acts for, sent as `Kash-Account` by the commands that act for
+ *      an account (see {@link actsForAccount}).
  */
 
 import { CliValidationError } from '../errors.js';
 
 import { parseFieldsList } from './fields.js';
 import { parseFilter, type FilterAst } from './filter.js';
+import { isUuid } from './uuid.js';
 
 import type { Command } from 'commander';
 
@@ -63,6 +67,13 @@ export type GlobalOptions = {
    * the predicate. `undefined` when the flag was not passed.
    */
   readonly filter: FilterAst | undefined;
+  /**
+   * `--account <id>` — the partner account (a UUID) a partner key acts
+   * for, sent as `Kash-Account` on every request of a command that acts
+   * for an account. Checked as a UUID here; `undefined` when not passed
+   * (a user key always acts for its own user and must leave it unset).
+   */
+  readonly account: string | undefined;
 };
 
 type RawGlobalOptions = {
@@ -80,6 +91,7 @@ type RawGlobalOptions = {
   apiVersion?: string;
   fields?: string;
   filter?: string;
+  account?: string;
 };
 
 /**
@@ -123,7 +135,58 @@ export function readGlobals(cmd: Command): GlobalOptions {
     apiVersion: opts.apiVersion,
     fields: opts.fields === undefined ? undefined : parseFieldsList(opts.fields),
     filter: opts.filter === undefined ? undefined : parseFilter(opts.filter),
+    account: opts.account === undefined ? undefined : parseAccount(opts.account),
   };
+}
+
+function parseAccount(raw: string): string {
+  if (!isUuid(raw)) {
+    throw new CliValidationError(
+      '--account must be a partner account id (a UUID).',
+      `Got "${raw}". Pass the accountId your partner key created, e.g. 3f2b8c1e-5d4a-4f6b-9c8d-7e6f5a4b3c2d.`,
+      'account'
+    );
+  }
+  return raw;
+}
+
+/**
+ * The commands that act for one account: their routes accept
+ * `Kash-Account`, so they forward `--account` to every SDK call they
+ * make. Every other command refuses the flag rather than ignoring it,
+ * so `kash markets list --account <id>` cannot read as scoped when it
+ * is not.
+ */
+const ACCOUNT_SCOPED_COMMANDS = new WeakSet<Command>();
+
+/** Mark a leaf command as acting for an account. Returns the command for chaining. */
+export function actsForAccount<T extends Command>(cmd: T): T {
+  ACCOUNT_SCOPED_COMMANDS.add(cmd);
+  return cmd;
+}
+
+/**
+ * Refuse `--account` on a command that does not act for an account.
+ * Called from the root `preAction` hook with the command about to run.
+ */
+export function assertAccountApplies(actionCommand: Command, globals: GlobalOptions): void {
+  if (globals.account === undefined || ACCOUNT_SCOPED_COMMANDS.has(actionCommand)) return;
+  throw new CliValidationError(
+    `--account does not apply to \`kash ${commandPath(actionCommand)}\`.`,
+    'Only commands that act for an account take it: trade, portfolio, redeem, trace, conversations and requests. Remove --account.',
+    'account'
+  );
+}
+
+/** The `account` call option for an SDK method that accepts `Kash-Account`. */
+export function accountOption(globals: GlobalOptions): { readonly account?: string } {
+  return globals.account === undefined ? {} : { account: globals.account };
+}
+
+function commandPath(cmd: Command): string {
+  const names: string[] = [];
+  for (let c: Command | null = cmd; c?.parent; c = c.parent) names.unshift(c.name());
+  return names.join(' ');
 }
 
 function parseBoundedUnsigned(raw: string, name: string, min: number, max: number): number {

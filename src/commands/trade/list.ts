@@ -10,7 +10,12 @@ import { Command } from 'commander';
 import { CliValidationError, toCliError } from '../../errors.js';
 import { buildClient } from '../../utils/client.js';
 import { colorStatus, createTable, formatUsdcDecimal, shortId } from '../../utils/formatting.js';
-import { parsePositiveInt, readGlobals } from '../../utils/global-options.js';
+import {
+  accountOption,
+  actsForAccount,
+  parsePositiveInt,
+  readGlobals,
+} from '../../utils/global-options.js';
 import { log, print, printJson, writeNdjson } from '../../utils/output.js';
 
 import type { TradeResource } from '@kashdao/sdk';
@@ -24,7 +29,7 @@ type ListOptions = {
   ndjson?: boolean;
 };
 
-export const listTradesCommand = new Command('list')
+export const listTradesCommand = actsForAccount(new Command('list'))
   .description('List your trades.')
   .option(
     '-s, --status <status...>',
@@ -64,12 +69,15 @@ Examples:
     let response;
     try {
       const { client } = await buildClient({ requireAuth: true, globals });
-      response = await client.trades.list({
-        limit,
-        ...(options.cursor === undefined ? {} : { cursor: options.cursor }),
-        ...(status === undefined ? {} : { status }),
-        ...(options.market === undefined ? {} : { marketId: options.market }),
-      });
+      response = await client.trades.list(
+        {
+          limit,
+          ...(options.cursor === undefined ? {} : { cursor: options.cursor }),
+          ...(status === undefined ? {} : { status }),
+          ...(options.market === undefined ? {} : { marketId: options.market }),
+        },
+        accountOption(globals)
+      );
 
       if (options.ndjson) {
         for await (const trade of response) {

@@ -10,7 +10,12 @@ import ora from 'ora';
 import { toCliError } from '../../errors.js';
 import { buildClient } from '../../utils/client.js';
 import { colorStatus, formatDate, formatUsdcDecimal, shortId } from '../../utils/formatting.js';
-import { parsePositiveInt, readGlobals } from '../../utils/global-options.js';
+import {
+  accountOption,
+  actsForAccount,
+  parsePositiveInt,
+  readGlobals,
+} from '../../utils/global-options.js';
 import { isQuiet, log, print, printJson, style } from '../../utils/output.js';
 
 import type { TradeResource } from '@kashdao/sdk';
@@ -21,7 +26,7 @@ type StatusOptions = {
   pollInterval?: string;
 };
 
-export const statusCommand = new Command('status')
+export const statusCommand = actsForAccount(new Command('status'))
   .description('Show the status of a trade. Use --poll to block until terminal.')
   .argument('<id>', 'trade UUID')
   .addHelpText(
@@ -68,6 +73,7 @@ Examples:
               timeoutMs,
               pollIntervalMs,
               signal: ac.signal,
+              ...accountOption(globals),
             });
           } else {
             const spinner = ora({
@@ -79,6 +85,7 @@ Examples:
                 timeoutMs,
                 pollIntervalMs,
                 signal: ac.signal,
+                ...accountOption(globals),
                 onStatus: (current) => {
                   spinner.text = `Trade ${shortId(current.id)} — status: ${current.status}`;
                 },
@@ -98,7 +105,7 @@ Examples:
           process.off('SIGTERM', onSig);
         }
       } else {
-        trade = await client.trades.get(id);
+        trade = await client.trades.get(id, accountOption(globals));
       }
     } catch (cause) {
       throw toCliError(cause);

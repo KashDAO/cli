@@ -50,7 +50,6 @@ import {
   inferBaseUrlFromApiKey,
   PRODUCTION_BASE_URL,
   SDK_API_VERSION,
-  STAGING_BASE_URL,
 } from '@kashdao/sdk';
 import { z } from 'zod';
 
@@ -187,24 +186,6 @@ const cliFileSchema = z
   .strict();
 
 export type CliFile = z.infer<typeof cliFileSchema>;
-
-/**
- * Canonical API base URLs and key-prefix routing, taken from
- * `@kashdao/sdk` rather than mirrored.
- *
- * The CLI auto-routes on the API-key prefix: a `kash_test_*` key targets
- * staging, a `kash_live_*` key (or no key) targets production. An explicit
- * `baseUrl` config or `KASH_BASE_URL` env var always wins, so a consumer can
- * still point at a private mirror, a local mock, or a future region.
- *
- * These were previously re-declared here with values byte-identical to the
- * SDK's, under a comment promising the two agreed. Both packages are
- * PUBLISHED, and unlike a definitional constant these are deployment facts
- * that change: a host move or a new key prefix updates the SDK, which owns the
- * wire contract, and a copy here would keep routing a live key somewhere else
- * while claiming to match. `no-redeclared-dependency-constant` holds the rule.
- */
-export { inferBaseUrlFromApiKey, PRODUCTION_BASE_URL, STAGING_BASE_URL };
 
 /** Default values applied when a field is missing from both file and env. */
 export const DEFAULTS = {

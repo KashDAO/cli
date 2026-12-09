@@ -21,7 +21,7 @@
 import { Command } from 'commander';
 import { vi, type Mock } from 'vitest';
 
-import { readGlobals } from '../../src/utils/global-options.js';
+import { assertAccountApplies, readGlobals } from '../../src/utils/global-options.js';
 import { configureOutput } from '../../src/utils/output.js';
 
 /** Captured writer output. Cleared between runs. */
@@ -56,13 +56,14 @@ export function wrapInProgram(leaf: Command): { program: Command; leafName: stri
     .option('--timeout-ms <n>')
     .option('--fields <list>')
     .option('--filter <expr>')
+    .option('--account <id>')
     // Mirror the real binary's preAction hook so `configureOutput`
     // sees the resolved `--quiet`/`--no-color`/`--fields`/`--filter`
     // flags. Without this, tests that pass these flags would fall
     // back to whatever `configureOutput` was set to in the test's
     // beforeEach — which means flag-handling regressions wouldn't be
     // caught.
-    .hook('preAction', (thisCommand) => {
+    .hook('preAction', (thisCommand, actionCommand) => {
       const globals = readGlobals(thisCommand);
       configureOutput({
         quiet: globals.quiet,
@@ -70,6 +71,7 @@ export function wrapInProgram(leaf: Command): { program: Command; leafName: stri
         fields: globals.fields,
         filter: globals.filter,
       });
+      assertAccountApplies(actionCommand, globals);
     });
   program.addCommand(leaf);
   return { program, leafName: leaf.name() };
@@ -111,6 +113,22 @@ export function makeMockClient(): {
   traces: { get: Mock };
   portfolio: { get: Mock; positions: Mock };
   account: { usage: Mock };
+  marketConversations: {
+    start: Mock;
+    sendMessage: Mock;
+    get: Mock;
+    list: Mock;
+    messages: Mock;
+    waitForReply: Mock;
+  };
+  marketRequests: {
+    list: Mock;
+    get: Mock;
+    quote: Mock;
+    submit: Mock;
+    withdraw: Mock;
+    waitForStatus: Mock;
+  };
   webhooks: {
     list: Mock;
     redeliver: Mock;
@@ -149,6 +167,22 @@ export function makeMockClient(): {
     },
     account: {
       usage: vi.fn(),
+    },
+    marketConversations: {
+      start: vi.fn(),
+      sendMessage: vi.fn(),
+      get: vi.fn(),
+      list: vi.fn(),
+      messages: vi.fn(),
+      waitForReply: vi.fn(),
+    },
+    marketRequests: {
+      list: vi.fn(),
+      get: vi.fn(),
+      quote: vi.fn(),
+      submit: vi.fn(),
+      withdraw: vi.fn(),
+      waitForStatus: vi.fn(),
     },
     webhooks: {
       list: vi.fn(),

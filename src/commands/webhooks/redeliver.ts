@@ -10,15 +10,7 @@ import { buildClient } from '../../utils/client.js';
 import { formatDate, shortId } from '../../utils/formatting.js';
 import { readGlobals } from '../../utils/global-options.js';
 import { log, print, printJson, style } from '../../utils/output.js';
-
-/**
- * Event ID shape: a UUID v1/v3/v4/v5 — matches what
- * `WebhookEventResourceSchema.id` (`z.string().uuid()`) accepts. We
- * pre-flight the shape so a typo (a trade id with surrounding
- * quotes, a partial paste, the wrong field) surfaces as
- * `INVALID_INPUT` before we burn an API round-trip.
- */
-const EVENT_ID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+import { isUuid } from '../../utils/uuid.js';
 
 export const redeliverCommand = new Command('redeliver')
   .description('Re-queue a webhook event for delivery.')
@@ -33,7 +25,7 @@ Examples:
   )
   .action(async (eventId: string, _opts, cmd: Command) => {
     const globals = readGlobals(cmd);
-    if (!EVENT_ID_REGEX.test(eventId)) {
+    if (!isUuid(eventId)) {
       throw new CliValidationError(
         `<eventId> must be a UUID.`,
         `Got "${eventId}". Look up the id in \`kash webhooks list --json --quiet | jq -r '.data[].id'\`.`,

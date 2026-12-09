@@ -85,7 +85,7 @@ describe('kash trace', () => {
     const { program, leafName } = wrapInProgram(traceCommand);
     await runViaProgram(program, leafName, [CORRELATION_ID], ['--json']);
 
-    expect(client.traces.get).toHaveBeenCalledWith(CORRELATION_ID);
+    expect(client.traces.get).toHaveBeenCalledWith(CORRELATION_ID, {});
     const json = parseJsonStdout(capture) as {
       correlationId: string;
       events: { type: string; data: { txHash?: string } }[];

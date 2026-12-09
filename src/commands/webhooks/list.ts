@@ -188,12 +188,9 @@ function renderStatus(status: WebhookEventResource['status']): string {
       return style.dim('… pending  ');
     case 'none':
       return style.dim('· none     ');
-    default: {
-      // Exhaustiveness guard — if a new status is added to the
-      // union, TS surfaces the missing case here at compile time
-      // rather than the function silently returning `undefined`.
-      const _exhaustive: never = status;
-      return _exhaustive;
-    }
+    default:
+      // The SDK's status is open: a status the API adds after this release
+      // is shown as sent rather than hidden.
+      return style.dim(`? ${status.padEnd(9)}`);
   }
 }

@@ -20,7 +20,8 @@ import { Command } from 'commander';
 import { toCliError } from '../errors.js';
 import { buildClient } from '../utils/client.js';
 import { formatWad } from '../utils/formatting.js';
-import { readGlobals } from '../utils/global-options.js';
+import { accountOption, actsForAccount, readGlobals } from '../utils/global-options.js';
+import { resolveIdempotencyKey } from '../utils/idempotency.js';
 import { log, print, printJson, style } from '../utils/output.js';
 import { parseOutcomeIndex } from '../utils/trade-input.js';
 
@@ -33,7 +34,7 @@ type RedeemOptions = {
 
 const ENDPOINT = { method: 'POST' as const, path: '/v1/redemptions' as const };
 
-export const redeemCommand = new Command('redeem')
+export const redeemCommand = actsForAccount(new Command('redeem'))
   .description(
     "Redeem a settled position: a resolved market's winning outcome, or a cancelled market's refund."
   )
@@ -66,13 +67,7 @@ Examples:
     const globals = readGlobals(cmd);
     const outcomeIndex = parseOutcomeIndex(options.outcome);
 
-    let idempotencyKey = options.idempotencyKey;
-    if (idempotencyKey === undefined && options.autoIdempotencyKey === true) {
-      // The CLI is published and cannot depend on workspace-only
-      // `@kashdao/utils`; `crypto.randomUUID()` is the primitive.
-      // eslint-disable-next-line no-restricted-properties
-      idempotencyKey = crypto.randomUUID();
-    }
+    const idempotencyKey = resolveIdempotencyKey(options);
 
     // --dry-run validates and resolves the key, then stops before building
     // a client, so a preview works against an unconfigured profile.
@@ -102,7 +97,10 @@ Examples:
       const { client } = await buildClient({ requireAuth: true, globals });
       redemption = await client.redemptions.create(
         { marketId, outcomeIndex },
-        idempotencyKey === undefined ? {} : { idempotencyKey }
+        {
+          ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+          ...accountOption(globals),
+        }
       );
     } catch (cause) {
       throw toCliError(cause);

@@ -11,7 +11,8 @@ import ora from 'ora';
 import { CliValidationError, toCliError } from '../../errors.js';
 import { buildClient } from '../../utils/client.js';
 import { capitalize, colorStatus, formatUsdcDecimal, shortId } from '../../utils/formatting.js';
-import { parsePositiveInt } from '../../utils/global-options.js';
+import { accountOption, parsePositiveInt } from '../../utils/global-options.js';
+import { resolveIdempotencyKey } from '../../utils/idempotency.js';
 import { isQuiet, log, print, printJson, style } from '../../utils/output.js';
 import { parseOutcomeIndex, validateUsdcDecimalShape } from '../../utils/trade-input.js';
 
@@ -73,16 +74,9 @@ export async function placeTrade({
   // --auto-idempotency-key generates a UUID v4. The resolved value is
   // surfaced on the response so an agent that retries a transient
   // failure can re-use the same key.
-  let resolvedIdempotencyKey = options.idempotencyKey;
-  if (resolvedIdempotencyKey === undefined && options.autoIdempotencyKey) {
-    // `@kashdao/cli` is a published npm package and cannot depend on
-    // workspace-only `@kashdao/utils`. `crypto.randomUUID()` is the
-    // right primitive here.
-    // eslint-disable-next-line no-restricted-properties
-    resolvedIdempotencyKey = crypto.randomUUID();
-    if (!json) {
-      log.detail('Generated Idempotency-Key', resolvedIdempotencyKey);
-    }
+  const resolvedIdempotencyKey = resolveIdempotencyKey(options);
+  if (options.idempotencyKey === undefined && resolvedIdempotencyKey !== undefined && !json) {
+    log.detail('Generated Idempotency-Key', resolvedIdempotencyKey);
   }
 
   // --dry-run short-circuits before the network call. We still validate
@@ -141,7 +135,10 @@ export async function placeTrade({
           ? {}
           : { clientRequestId: options.clientRequestId }),
       },
-      resolvedIdempotencyKey === undefined ? {} : { idempotencyKey: resolvedIdempotencyKey }
+      {
+        ...(resolvedIdempotencyKey === undefined ? {} : { idempotencyKey: resolvedIdempotencyKey }),
+        ...accountOption(globals),
+      }
     );
 
     // Attach the idempotency key (if we generated one) so agents that
@@ -196,6 +193,7 @@ export async function placeTrade({
         timeoutMs,
         pollIntervalMs,
         json,
+        account: globals.account,
       });
     } catch (waitCause) {
       if (json) {
@@ -226,7 +224,7 @@ export async function placeTrade({
 async function waitForCompletion(
   client: KashClient,
   initial: TradeResource,
-  opts: { timeoutMs: number; pollIntervalMs: number; json: boolean }
+  opts: { timeoutMs: number; pollIntervalMs: number; json: boolean; account: string | undefined }
 ): Promise<TradeResource> {
   // Wire SIGINT/SIGTERM to abort the in-flight poll cleanly. The
   // shape mirrors `trade status --poll`: register on entry, unwire
@@ -244,6 +242,7 @@ async function waitForCompletion(
         timeoutMs: opts.timeoutMs,
         pollIntervalMs: opts.pollIntervalMs,
         signal: ac.signal,
+        ...(opts.account === undefined ? {} : { account: opts.account }),
       });
     }
     const spinner = ora({
@@ -255,6 +254,7 @@ async function waitForCompletion(
         timeoutMs: opts.timeoutMs,
         pollIntervalMs: opts.pollIntervalMs,
         signal: ac.signal,
+        ...(opts.account === undefined ? {} : { account: opts.account }),
         onStatus: (trade) => {
           spinner.text = `Trade ${shortId(trade.id)} — status: ${trade.status}`;
         },

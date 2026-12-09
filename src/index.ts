@@ -183,6 +183,7 @@ const { Command } = await import('commander');
 const { SDK_API_VERSION } = await import('@kashdao/sdk');
 const { authCommand } = await import('./commands/auth/index.js');
 const { configCommand } = await import('./commands/config/index.js');
+const { conversationsCommand } = await import('./commands/conversations/index.js');
 const { buildDocsCommand } = await import('./commands/docs.js');
 const { explainCommand } = await import('./commands/explain.js');
 const { accountCommand } = await import('./commands/account/index.js');
@@ -191,6 +192,7 @@ const { marketsCommand } = await import('./commands/markets/index.js');
 const { portfolioCommand } = await import('./commands/portfolio/index.js');
 const { quoteCommand } = await import('./commands/quote/index.js');
 const { redeemCommand } = await import('./commands/redeem.js');
+const { requestsCommand } = await import('./commands/requests/index.js');
 const { schemaCommand } = await import('./commands/schema.js');
 const { setupCommand } = await import('./commands/setup.js');
 const { traceCommand } = await import('./commands/trace.js');
@@ -200,7 +202,7 @@ const { versionCommand } = await import('./commands/version.js');
 const { webhooksCommand } = await import('./commands/webhooks/index.js');
 const { createCompletionCommand, initCompletion } = await import('./completion.js');
 const { EXIT_CODES, toCliError } = await import('./errors.js');
-const { readGlobals } = await import('./utils/global-options.js');
+const { assertAccountApplies, readGlobals } = await import('./utils/global-options.js');
 const { configureOutput, log, printJson } = await import('./utils/output.js');
 
 import type { CliError } from './errors.js';
@@ -251,7 +253,13 @@ program
     '--filter <expr>',
     "boolean predicate on JSON entries (e.g. 'status==ACTIVE && outcomeCount>2')"
   )
-  .hook('preAction', (thisCommand) => {
+  // Acting account — partner keys only
+  .option(
+    '--account <id>',
+    "partner keys: the partner account (UUID) to act for, sent as 'Kash-Account'. " +
+      'Taken by trade, portfolio, redeem, trace, conversations and requests; refused elsewhere.'
+  )
+  .hook('preAction', (thisCommand, actionCommand) => {
     const globals = readGlobals(thisCommand);
     configureOutput({
       quiet: globals.quiet,
@@ -259,6 +267,7 @@ program
       fields: globals.fields,
       filter: globals.filter,
     });
+    assertAccountApplies(actionCommand, globals);
   })
   .addHelpText(
     'after',
@@ -269,6 +278,8 @@ Common workflows:
   Browse markets            kash markets list --status ACTIVE
   Place a trade and wait    kash trade buy <id> --outcome 0 --amount 10 --wait
   Inspect portfolio         kash portfolio show && kash portfolio positions
+  Draft a market            kash conversations start, then kash conversations send <id> "<idea>" --wait
+  Submit the draft          kash requests submit <requestId>
 
 For AI agents:
   Universal agent mode      kash <any-command> --json --quiet
@@ -307,6 +318,8 @@ program.addCommand(quoteCommand);
 program.addCommand(tradeCommand);
 program.addCommand(redeemCommand);
 program.addCommand(portfolioCommand);
+program.addCommand(conversationsCommand);
+program.addCommand(requestsCommand);
 program.addCommand(webhooksCommand);
 program.addCommand(configCommand);
 program.addCommand(healthCommand);

@@ -19,15 +19,13 @@ import { Command } from 'commander';
 import { CliValidationError, toCliError } from '../errors.js';
 import { buildClient } from '../utils/client.js';
 import { formatDate } from '../utils/formatting.js';
-import { readGlobals } from '../utils/global-options.js';
+import { accountOption, actsForAccount, readGlobals } from '../utils/global-options.js';
 import { print, printJson, style } from '../utils/output.js';
+import { isUuid } from '../utils/uuid.js';
 
 import type { TraceEvent, TraceResource } from '@kashdao/sdk';
 
-/** UUID v4-ish — the same shape the API enforces server-side. */
-const UUID_REGEX = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
-
-export const traceCommand = new Command('trace')
+export const traceCommand = actsForAccount(new Command('trace'))
   .description("Fetch the curated event timeline for a trade's correlation id.")
   .argument(
     '<correlationId>',
@@ -51,7 +49,7 @@ Notes:
   .action(async (correlationId: string, _opts, cmd: Command) => {
     const globals = readGlobals(cmd);
 
-    if (!UUID_REGEX.test(correlationId)) {
+    if (!isUuid(correlationId)) {
       throw new CliValidationError(
         '<correlationId> must be a UUID.',
         'Get one from `kash trade status <id> --json | jq -r .correlationId`.',
@@ -62,7 +60,7 @@ Notes:
     let trace: TraceResource;
     try {
       const { client } = await buildClient({ requireAuth: true, globals });
-      trace = await client.traces.get(correlationId);
+      trace = await client.traces.get(correlationId, accountOption(globals));
     } catch (cause) {
       throw toCliError(cause);
     }

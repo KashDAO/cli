@@ -142,25 +142,27 @@ attribution apply on every request.
 
 ## Commands
 
-| Group        | Subcommands                                                             |
-| ------------ | ----------------------------------------------------------------------- |
-| `auth`       | `set-key`, `status`, `logout`                                           |
-| `markets`    | `list`, `get`, `predictions`                                            |
-| `quote`      | `buy`, `sell` — AMM price quotes (`markets:quote` scope)                |
-| `trade`      | `buy`, `sell`, `status`, `list`, `confirm`                              |
-| `redeem`     | `<marketId> --outcome <i>` — redeem a settled position                  |
-| `portfolio`  | `show`, `positions`                                                     |
-| `webhooks`   | `list`, `rotate-secret`, `redeliver`, `verify`, `replay`                |
-| `config`     | `show`, `set`, `profiles`, `use`, `remove`, `reset`, `export`, `import` |
-| `health`     | (top-level; honors `--timeout-ms`, exits 1 when down)                   |
-| `version`    | (top-level; also accepts `--json`)                                      |
-| `explain`    | `[codes...]` — error code lookup (multi-code allowed)                   |
-| `schema`     | `[name]` — JSON Schema for SDK + CLI envelopes                          |
-| `setup`      | first-run interactive wizard (auth + verify + completion)               |
-| `trace`      | `<correlationId>` — curated event timeline for a trade                  |
-| `with-retry` | `-- <command> [args...]` — retry on recoverable failures                |
-| `docs`       | full command tree (use `--json` for the agent surface)                  |
-| `completion` | `install`, `uninstall`                                                  |
+| Group           | Subcommands                                                             |
+| --------------- | ----------------------------------------------------------------------- |
+| `auth`          | `set-key`, `status`, `logout`                                           |
+| `markets`       | `list`, `get`, `predictions`                                            |
+| `quote`         | `buy`, `sell` — AMM price quotes (`markets:quote` scope)                |
+| `trade`         | `buy`, `sell`, `status`, `list`, `confirm`                              |
+| `redeem`        | `<marketId> --outcome <i>` — redeem a settled position                  |
+| `portfolio`     | `show`, `positions`                                                     |
+| `conversations` | `start`, `send`, `show`, `messages`, `list` — draft a market (preview)  |
+| `requests`      | `list`, `show`, `quote`, `submit`, `withdraw`, `watch` (preview)        |
+| `webhooks`      | `list`, `rotate-secret`, `redeliver`, `verify`, `replay`                |
+| `config`        | `show`, `set`, `profiles`, `use`, `remove`, `reset`, `export`, `import` |
+| `health`        | (top-level; honors `--timeout-ms`, exits 1 when down)                   |
+| `version`       | (top-level; also accepts `--json`)                                      |
+| `explain`       | `[codes...]` — error code lookup (multi-code allowed)                   |
+| `schema`        | `[name]` — JSON Schema for SDK + CLI envelopes                          |
+| `setup`         | first-run interactive wizard (auth + verify + completion)               |
+| `trace`         | `<correlationId>` — curated event timeline for a trade                  |
+| `with-retry`    | `-- <command> [args...]` — retry on recoverable failures                |
+| `docs`          | full command tree (use `--json` for the agent surface)                  |
+| `completion`    | `install`, `uninstall`                                                  |
 
 Run `kash <command> --help` for full option reference. Every command's `--help`
 includes worked examples for both human and `--json --quiet` invocations.
@@ -378,6 +380,41 @@ $ kash trade buy <id> --outcome 0 --amount 10 --dry-run --json
 The envelope is pinned to `TradeDryRunEnvelope` — fetch the full Zod
 schema with `kash schema TradeDryRunEnvelope --json`.
 
+### Drafting and submitting a market (preview)
+
+Market creation through the API is in preview: until it launches, these
+commands answer `MAINTENANCE` (`503 ROUTE_DISABLED`). They need a key with
+the `markets:write` scope. A partner key names the user with `--account`.
+
+```sh
+# Draft the market in a conversation with Kash.
+CONV=$(kash conversations start --json --quiet | jq -r .id)
+kash conversations send "$CONV" "Will Calgary get 10 cm of snow on 1 December 2026?" --wait
+
+# Once the reply holds a draft, the conversation names its market request.
+REQ=$(kash conversations show "$CONV" --json --quiet | jq -r .marketRequestId)
+
+# See the price: seed, Kash's cover, what you pay, the launch, every blocker.
+kash requests quote "$REQ"
+
+# Submit: shows the quote, asks you to confirm, and sends the quoted price
+# back, so the API refuses the submit rather than charge more than you saw.
+kash requests submit "$REQ"
+
+# Follow it through review until it is live (or needs you).
+kash requests watch "$REQ"
+```
+
+`kash requests submit` refuses with `SUBMIT_BLOCKED` (exit 1), naming every
+blocker, when the quote says the request cannot be submitted. Without a
+terminal, or with `--json`/`--quiet`, it needs `--yes` (an agent reads
+`kash requests quote` first). `--launch auto|kash_and_x|kash_only` picks the
+launch; `auto` keeps a launch already chosen, else announces from the
+user's X account when one is connected and launches on Kash only when none
+is. You pay only once review approves the request. Amounts in `--json` are
+atomic USDC (6 decimals) as digit strings, and a status the CLI does not
+know yet is passed through as the API sent it.
+
 ---
 
 ## Webhook signing
@@ -472,19 +509,20 @@ For the config file path itself:
 
 ### Operational flags
 
-| Flag                | Purpose                                                                                                                                |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `--profile <name>`  | Pick a stored credential profile.                                                                                                      |
-| `--config <path>`   | Override `~/.kash/config.json` location.                                                                                               |
-| `--debug`           | Stream SDK request/response/retry/error traces to stderr. With `--json` becomes NDJSON.                                                |
-| `--base-url <url>`  | Override API base URL (staging tests, CI matrix builds).                                                                               |
-| `--max-retries <n>` | Override SDK retry budget (0-10).                                                                                                      |
-| `--timeout-ms <n>`  | Override SDK request timeout.                                                                                                          |
-| `--json`            | Emit machine-readable JSON instead of human-formatted output.                                                                          |
-| `--fields <list>`   | Project comma-separated dot-paths on `--json`/`--ndjson` output (e.g. `id,outcomes.label`). See [Field projection](#field-projection). |
-| `--filter <expr>`   | Boolean predicate on `--json`/`--ndjson` entries (e.g. `'status==ACTIVE && outcomeCount>2'`). See [Filter DSL](#filter-dsl).           |
-| `--quiet`           | Suppress spinners, progress, and informational logs.                                                                                   |
-| `--no-color`        | Disable ANSI escapes (also honors `NO_COLOR`).                                                                                         |
+| Flag                | Purpose                                                                                                                                                                                      |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--profile <name>`  | Pick a stored credential profile.                                                                                                                                                            |
+| `--config <path>`   | Override `~/.kash/config.json` location.                                                                                                                                                     |
+| `--debug`           | Stream SDK request/response/retry/error traces to stderr. With `--json` becomes NDJSON.                                                                                                      |
+| `--base-url <url>`  | Override API base URL (staging tests, CI matrix builds).                                                                                                                                     |
+| `--max-retries <n>` | Override SDK retry budget (0-10).                                                                                                                                                            |
+| `--timeout-ms <n>`  | Override SDK request timeout.                                                                                                                                                                |
+| `--json`            | Emit machine-readable JSON instead of human-formatted output.                                                                                                                                |
+| `--fields <list>`   | Project comma-separated dot-paths on `--json`/`--ndjson` output (e.g. `id,outcomes.label`). See [Field projection](#field-projection).                                                       |
+| `--filter <expr>`   | Boolean predicate on `--json`/`--ndjson` entries (e.g. `'status==ACTIVE && outcomeCount>2'`). See [Filter DSL](#filter-dsl).                                                                 |
+| `--quiet`           | Suppress spinners, progress, and informational logs.                                                                                                                                         |
+| `--account <id>`    | Partner keys: the partner account (UUID) to act for, sent as `Kash-Account`. Taken by `trade`, `portfolio`, `redeem`, `trace`, `conversations` and `requests`; any other command refuses it. |
+| `--no-color`        | Disable ANSI escapes (also honors `NO_COLOR`).                                                                                                                                               |
 
 ### Field projection
 

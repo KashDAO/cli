@@ -63,12 +63,14 @@ describeIfDist('help output (golden)', () => {
     for (const cmd of [
       'auth',
       'config',
+      'conversations',
       'docs',
       'explain',
       'health',
       'markets',
       'portfolio',
       'quote',
+      'requests',
       'schema',
       'setup',
       'trace',
@@ -95,6 +97,7 @@ describeIfDist('help output (golden)', () => {
       '--api-version',
       '--fields',
       '--filter',
+      '--account',
     ]) {
       expect(out, `--help is missing the '${flag}' global flag`).toContain(flag);
     }
@@ -121,6 +124,28 @@ describeIfDist('help output (golden)', () => {
     expect(result.status).toBe(0);
     for (const sub of ['list', 'get', 'predictions']) {
       expect(result.stdout).toMatch(new RegExp(`(?:^|\\s)${sub}\\s`, 'm'));
+    }
+  });
+
+  it('`kash conversations --help` and `kash requests --help` expose their subcommands', () => {
+    const groups: ReadonlyArray<readonly [string, readonly string[]]> = [
+      ['conversations', ['start', 'send', 'show', 'messages', 'list']],
+      ['requests', ['list', 'show', 'quote', 'submit', 'withdraw', 'watch']],
+    ];
+    for (const [group, subs] of groups) {
+      const result = runKash([group, '--help']);
+      expect(result.status).toBe(0);
+      for (const sub of subs) {
+        expect(result.stdout).toMatch(new RegExp(`(?:^|\\s)${sub}\\s`, 'm'));
+      }
+    }
+  });
+
+  it('`kash requests submit --help` documents --yes, --launch and the idempotency flags', () => {
+    const result = runKash(['requests', 'submit', '--help']);
+    expect(result.status).toBe(0);
+    for (const flag of ['--yes', '--launch', '--idempotency-key', '--auto-idempotency-key']) {
+      expect(result.stdout).toContain(flag);
     }
   });
 

@@ -17,6 +17,56 @@ the test, which surfaces in this changelog.
 
 ## [Unreleased]
 
+## [0.4.0] — 2026-12-08
+
+### Added
+
+- **Market creation (preview).** `kash conversations start|send|show|messages|list`
+  drafts a market with Kash (`send --wait` prints the reply), and
+  `kash requests list|show|quote|submit|withdraw|watch` quotes, submits and
+  follows the market request it drafted. `requests submit` reads the quote,
+  shows the seed, Kash's cover, what you pay, affordability, the launch and
+  every blocker, asks for confirmation unless `--yes`, and sends the quoted
+  cover and price back so the API refuses a submit at a higher price. It
+  refuses without a terminal and without `--yes`, and refuses a quote that
+  is not submittable with `SUBMIT_BLOCKED` (a new error code), or with
+  `INCOMPLETE_RESPONSE` (also new) when the quote names no blocker. Both groups
+  need the `markets:write` scope and answer `MAINTENANCE` until the API
+  launches.
+- **Global `--account <id>`** for partner keys: the partner account to act
+  for, sent as `Kash-Account` on every request of `trade`, `portfolio`,
+  `redeem`, `trace`, `conversations` and `requests`. It must be a UUID, and
+  every other command refuses it rather than ignoring it.
+
+### Changed
+
+- **Depends on `@kashdao/sdk` `^0.6.0`** (was `^0.3.2`), whose
+  `marketRequests` client the `requests` commands use.
+- **Depends on zod 4** (`zod ^4.6.6`, was `^3.25.76`), as `@kashdao/sdk`
+  0.4.0 does, for GHSA-mrhx-c7xc-m3w5 (high: memory exhaustion validating
+  oversized constrained collections in every zod below 4.6.6). The CLI
+  builds `kash schema` from the SDK's schemas and its own, so both use the
+  same zod.
+- `kash schema` converts with zod 4's `z.toJSONSchema` instead of the
+  `zod-to-json-schema` package (dropped). It still emits the same 34
+  schema names as unwrapped draft-07 JSON Schema, but the structure
+  changed against 0.3.2. An agent that diffs it structurally will see:
+  - discriminated unions are `oneOf` (were `anyOf`);
+  - repeated sub-schemas are inlined (the `#/properties/...` `$ref`s are
+    gone);
+  - integers carry `minimum`/`maximum` of plus or minus 2^53-1;
+  - date-times and ids carry a `pattern` beside their `format`;
+  - `_meta` has `additionalProperties: {}` (was `true`), and the dual-key
+    `data` objects gained `additionalProperties: false`;
+  - an open status is `{ type: "string", minLength: 1 }` rather than an
+    `enum`, because the SDK accepts statuses it does not know yet.
+
+  Validate against the schema rather than comparing it byte for byte.
+
+- `kash webhooks list` shows a delivery status the SDK does not know as
+  sent (`? <status>`); `kash markets list --status` still accepts only the
+  statuses it documents.
+
 ## [0.3.2] — 2026-10-20
 
 ### Changed

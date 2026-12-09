@@ -4,11 +4,11 @@
 
 import { Command } from 'commander';
 
-import { readGlobals } from '../../utils/global-options.js';
+import { actsForAccount, readGlobals } from '../../utils/global-options.js';
 
 import { placeTrade, type PlaceTradeOptions } from './place.js';
 
-export const sellCommand = new Command('sell')
+export const sellCommand = actsForAccount(new Command('sell'))
   .description('Sell outcome tokens back to the market.')
   .argument('<marketId>', 'market UUID')
   .requiredOption('-o, --outcome <index>', 'outcome index (0-based)')

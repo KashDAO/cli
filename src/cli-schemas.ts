@@ -44,7 +44,7 @@ const cliErrorActionSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     type: z.literal('open_url'),
-    url: z.string().url(),
+    url: z.url(),
     description: z.string(),
   }),
   z.object({
@@ -72,7 +72,7 @@ export const CliErrorEnvelopeSchema = z.object({
     recoverable: z.boolean(),
     suggestion: z.string().optional(),
     retryAfterMs: z.number().int().nonnegative().optional(),
-    docsUrl: z.string().url().optional(),
+    docsUrl: z.url().optional(),
     requestId: z.string().optional(),
     actions: z.array(cliErrorActionSchema),
   }),
@@ -160,7 +160,7 @@ export type HealthResult = z.infer<typeof HealthResultSchema>;
  */
 export const TradeDryRunEnvelopeSchema = z.object({
   wouldSend: z.object({
-    marketId: z.string().uuid(),
+    marketId: z.guid(),
     outcomeIndex: z.number().int().nonnegative(),
     amount: z.string().regex(USDC_DECIMAL_REGEX),
     side: z.enum(['buy', 'sell']),
@@ -184,7 +184,7 @@ export const CliConfigEnvelopeSchema = z.object({
   profile: z.string(),
   authenticated: z.boolean(),
   apiKey: z.string().nullable(),
-  baseUrl: z.string().url(),
+  baseUrl: z.url(),
   /** Public-API version the profile pins (`YYYY-MM-DD`). */
   apiVersion: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   sources: z.object({

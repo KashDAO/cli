@@ -410,7 +410,7 @@ describe('kash trade status', () => {
     const { program, leafName } = wrapInProgram(statusCommand);
     await runViaProgram(program, leafName, [TRADE_ID]);
 
-    expect(client.trades.get).toHaveBeenCalledWith(TRADE_ID);
+    expect(client.trades.get).toHaveBeenCalledWith(TRADE_ID, {});
     expect(capture.stdout).toContain('executing');
   });
 
@@ -502,7 +502,7 @@ describe('kash trade confirm', () => {
     const { program, leafName } = wrapInProgram(confirmCommand);
     await runViaProgram(program, leafName, [TRADE_ID, 'mytoken']);
 
-    expect(client.trades.confirm).toHaveBeenCalledWith(TRADE_ID, { token: 'mytoken' });
+    expect(client.trades.confirm).toHaveBeenCalledWith(TRADE_ID, { token: 'mytoken' }, {});
   });
 
   it('maps a conflict from confirm to CONFLICT', async () => {

@@ -43,7 +43,9 @@ const README = readFileSync(resolve(packageRoot, 'README.md'), 'utf8');
 function loadVarToCliName(): ReadonlyMap<string, string> {
   const root = resolve(packageRoot, 'src/commands');
   const out = new Map<string, string>();
-  const RE = /export\s+const\s+(\w+)\s*=\s*new\s+Command\(\s*['"]([\w-]+)['"]/g;
+  // `new Command('<name>')` may be wrapped in a marker call such as
+  // `actsForAccount(new Command('redeem'))`; the literal is still the name.
+  const RE = /export\s+const\s+(\w+)\s*=\s*(?:\w+\(\s*)*new\s+Command\(\s*['"]([\w-]+)['"]/g;
   for (const entry of readdirSync(root, { withFileTypes: true })) {
     let filePath: string | null = null;
     if (entry.isFile() && entry.name.endsWith('.ts')) {
@@ -150,7 +152,16 @@ const README_TOP_LEVELS = extractReadmeTopLevels(README);
 describe('packages/cli/README.md ↔ src/index.ts top-level command drift', () => {
   it('sanity floor: at least the load-bearing commands are registered', () => {
     expect(REGISTERED_NAMES.size).toBeGreaterThan(0);
-    for (const required of ['auth', 'markets', 'trade', 'webhooks', 'config'] as const) {
+    for (const required of [
+      'auth',
+      'markets',
+      'trade',
+      'webhooks',
+      'config',
+      'redeem',
+      'conversations',
+      'requests',
+    ] as const) {
       expect(
         REGISTERED_NAMES.has(required),
         `top-level command "${required}" must be registered in src/index.ts. ` +

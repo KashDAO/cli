@@ -232,6 +232,16 @@ export function formatBigDecimal(
 }
 
 /**
+ * Format an atomic USDC amount (6 decimals, the API's digit string) at its
+ * full precision, e.g. `'12500000'` → `12.500000 USDC`. For amounts a
+ * person confirms before paying (a market request's seed and split), where
+ * `formatUsdcAtomic`'s cents would hide a sub-cent difference.
+ */
+export function formatUsdcAtomicExact(atomic: string | bigint): string {
+  return `${formatBigDecimal(atomic, { baseDecimals: 6, displayDecimals: 6 })} USDC`;
+}
+
+/**
  * Format a WAD-18 (1e18) value as a 4-decimal token display string.
  * Twin of `formatUsdcAtomic` but for outcome-token quantities.
  * Accepts a bigint or the API's integer-string.
@@ -246,12 +256,17 @@ export function colorStatus(value: string | null | undefined): string {
   switch (value.toUpperCase()) {
     case 'ACTIVE':
     case 'COMPLETED':
+    case 'LIVE':
       return style.success(value);
     case 'EXECUTING':
     case 'VALIDATING':
     case 'PENDING':
+    case 'SUBMITTED':
+    case 'APPROVED':
+    case 'DISPATCHING':
       return style.cyan(value);
     case 'PENDING_CONFIRMATION':
+    case 'CHANGES_REQUESTED':
       return style.warn(value);
     case 'RESOLVED':
       return style.info(value);
@@ -260,6 +275,7 @@ export function colorStatus(value: string | null | undefined): string {
       return style.error(value);
     case 'UNSEEDED':
     case 'FROZEN':
+    case 'WITHDRAWN':
       return style.dim(value);
     default:
       return value;

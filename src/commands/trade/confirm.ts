@@ -22,14 +22,14 @@ import { Command } from 'commander';
 import { CliValidationError, toCliError } from '../../errors.js';
 import { buildClient } from '../../utils/client.js';
 import { colorStatus, formatUsdcDecimal } from '../../utils/formatting.js';
-import { readGlobals } from '../../utils/global-options.js';
+import { accountOption, actsForAccount, readGlobals } from '../../utils/global-options.js';
 import { log, print, printJson, style } from '../../utils/output.js';
 
 type ConfirmOptions = {
   tokenStdin?: boolean;
 };
 
-export const confirmCommand = new Command('confirm')
+export const confirmCommand = actsForAccount(new Command('confirm'))
   .description('Confirm a high-value trade using its one-time token.')
   .argument('<id>', 'trade UUID')
   .argument('[token]', 'confirmation token (omit to read from stdin or prompt)')
@@ -57,7 +57,7 @@ Examples:
       let trade;
       try {
         const { client } = await buildClient({ requireAuth: true, globals });
-        trade = await client.trades.confirm(id, { token });
+        trade = await client.trades.confirm(id, { token }, accountOption(globals));
       } catch (cause) {
         throw toCliError(cause);
       }

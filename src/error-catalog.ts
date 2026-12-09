@@ -158,6 +158,37 @@ export const ERROR_CATALOG: readonly ErrorCatalogEntry[] = [
     ],
   },
   {
+    code: 'SUBMIT_BLOCKED',
+    summary: 'The market request cannot be submitted yet: something blocks it.',
+    description:
+      'The quote listed at least one blocker (a cover still being made, a seed below the minimum, a balance that does not cover the fee, a price that changed since the quote, a draft that needs another turn), or the API refused the submit with MARKET_REQUEST_SUBMIT_BLOCKED. Nothing was submitted and nothing was charged. The message lists each blocker; fix it, or wait for one marked retryable, then quote again.',
+    recoverable: true,
+    docsUrl: 'https://kash.bot/docs/api/errors',
+    actions: [
+      {
+        type: 'run_command',
+        command: 'kash requests quote <requestId>',
+        description:
+          'Read the current price and blockers. Substitute <requestId> with the market request UUID.',
+        template: true,
+      },
+    ],
+  },
+  {
+    code: 'INCOMPLETE_RESPONSE',
+    summary: "The API's answer was missing something it always carries.",
+    description:
+      'The API answered without a part it always sends, for example a market request quote that is not submittable but names no blocker. Nothing was submitted and nothing was charged. Asking again usually gets a complete answer; if it keeps happening, report it with the request id.',
+    recoverable: true,
+    actions: [
+      {
+        type: 'wait_and_retry',
+        delayMs: 5_000,
+        description: 'Wait 5s, then quote again.',
+      },
+    ],
+  },
+  {
     code: 'INVALID_INPUT',
     summary: 'The request body or arguments failed validation.',
     description:

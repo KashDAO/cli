@@ -78,7 +78,9 @@ Update `packages/cli/CHANGELOG.md`: rename `[Unreleased]` to the new
 version + date, leave a fresh empty `[Unreleased]` heading on top,
 and update the compare/release link footer.
 
-Land on monorepo `main`.
+Land on monorepo `staging`. Monorepo `main` reaches the release when it next
+fast-forwards after a production release; nothing is committed on `main`
+(`docs/runbooks/promotion-and-deployment.md`, "kash `main`").
 
 ### 3. Sync to the mirror
 

@@ -44,8 +44,9 @@ import {
   TraceResourceSchema,
   TradeResourceSchema,
   WebhookEventResourceSchema,
-} from '@kashdao/sdk';
+} from '@kashdao/sdk/schemas';
 import { Command } from 'commander';
+import { z } from 'zod';
 
 import {
   CliConfigEnvelopeSchema,
@@ -58,9 +59,6 @@ import {
 import { CliError } from '../errors.js';
 import { readGlobals } from '../utils/global-options.js';
 import { print, printJson, style } from '../utils/output.js';
-
-import type { ZodTypeAny } from 'zod';
-import type { zodToJsonSchema as ZodToJsonSchemaFn } from 'zod-to-json-schema';
 
 /**
  * Stable name → Zod schema map. Adding entries is a minor bump;
@@ -76,7 +74,7 @@ import type { zodToJsonSchema as ZodToJsonSchemaFn } from 'zod-to-json-schema';
  *   - **SDK request/response shapes** — the wire formats the CLI
  *     forwards. Mirror what the public API produces.
  */
-const SCHEMA_MAP: Record<string, ZodTypeAny> = {
+const SCHEMA_MAP: Record<string, z.ZodType> = {
   // CLI-owned contracts
   CliErrorEnvelope: CliErrorEnvelopeSchema,
   CliErrorAction: CliErrorActionSchema,
@@ -126,37 +124,16 @@ const SCHEMA_MAP: Record<string, ZodTypeAny> = {
 const SCHEMA_NAMES = Object.keys(SCHEMA_MAP).sort();
 
 /**
- * Wrap `zodToJsonSchema` once at the boundary. Its generic argument
- * is `ZodType<any, ZodTypeDef, any>` — narrower than the
- * `ZodTypeAny` we use to type `SCHEMA_MAP`. Confining the
- * eslint-disable here keeps the rest of the file lint-clean.
+ * JSON Schema for one entry, unwrapped: the schema itself at the top level,
+ * never a `{ $ref, definitions }` wrapper, which agents would not expect
+ * (the SemVer-stable shape of this command). Draft-07, as before.
  *
- * Calling `zodToJsonSchema(schema)` without `{ name }` produces the
- * unwrapped schema directly. The wrapped form (`{ $ref, definitions }`)
- * would be surprising for agents that expect the schema at the top
- * level. We commit to the unwrapped shape as the SemVer-stable
- * contract.
- *
- * **Lazy-loaded.** `zod-to-json-schema` adds ~10ms to startup; the
- * `kash schema` command is a niche introspection path, so we defer
- * the import to the first call. Cached after the first action so
- * iterating over `SCHEMA_MAP` doesn't re-import per entry.
+ * Zod 4's own `z.toJSONSchema` replaces the `zod-to-json-schema` package,
+ * which reads only zod 3 schemas. The CLI and the SDK share one zod 4, so
+ * the SDK's schemas and the CLI's convert the same way.
  */
-let zodToJsonSchemaImpl: typeof ZodToJsonSchemaFn | undefined;
-
-async function loadZodToJsonSchema(): Promise<typeof ZodToJsonSchemaFn> {
-  if (zodToJsonSchemaImpl !== undefined) return zodToJsonSchemaImpl;
-  const mod = await import('zod-to-json-schema');
-  zodToJsonSchemaImpl = mod.zodToJsonSchema;
-  return zodToJsonSchemaImpl;
-}
-
-function toJsonSchema(
-  impl: typeof ZodToJsonSchemaFn,
-  schema: ZodTypeAny
-): ReturnType<typeof ZodToJsonSchemaFn> {
-  // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
-  return impl(schema);
+function toJsonSchema(schema: z.ZodType): unknown {
+  return z.toJSONSchema(schema, { target: 'draft-7', io: 'output', unrepresentable: 'any' });
 }
 
 type SchemaOptions = {
@@ -171,7 +148,7 @@ export const schemaCommand = new Command('schema')
   )
   .option(
     '--list',
-    'emit only the schema names (cheap probe: skips the zod-to-json-schema conversion that the full --json catalog needs)'
+    'emit only the schema names (cheap probe: skips the JSON Schema conversion that the full --json catalog needs)'
   )
   .addHelpText(
     'after',
@@ -193,7 +170,7 @@ Notes:
   .action(async (name: string | undefined, options: SchemaOptions, cmd: Command) => {
     const globals = readGlobals(cmd);
 
-    // --list short-circuits before zod-to-json-schema loads. Cheapest
+    // --list short-circuits before any JSON Schema conversion. Cheapest
     // path for agent probes: returns a flat name array.
     if (options.list === true) {
       if (globals.json) {
@@ -222,14 +199,12 @@ Notes:
       return;
     }
 
-    const impl = await loadZodToJsonSchema();
-
     if (name === undefined) {
       // --json catalog: emit each schema inline (unwrapped — see comment
       // on the per-schema branch).
       const catalog: Record<string, unknown> = {};
       for (const [key, schema] of Object.entries(SCHEMA_MAP)) {
-        catalog[key] = toJsonSchema(impl, schema);
+        catalog[key] = toJsonSchema(schema);
       }
       printJson({ schemas: catalog });
       return;
@@ -244,7 +219,7 @@ Notes:
       });
     }
 
-    const json = toJsonSchema(impl, schema);
+    const json = toJsonSchema(schema);
     if (globals.json) {
       printJson(json);
       return;

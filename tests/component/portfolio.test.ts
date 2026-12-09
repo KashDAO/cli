@@ -101,9 +101,10 @@ describe('kash portfolio positions', () => {
     const { program, leafName } = wrapInProgram(positionsCommand);
     await runViaProgram(program, leafName, ['--market', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa']);
 
-    expect(client.portfolio.positions).toHaveBeenCalledWith({
-      marketId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
-    });
+    expect(client.portfolio.positions).toHaveBeenCalledWith(
+      { marketId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' },
+      {}
+    );
     expect(capture.stdout).toContain('1.5000');
     expect(capture.stdout).toContain('$5.00');
   });
