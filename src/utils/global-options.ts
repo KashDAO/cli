@@ -173,7 +173,7 @@ export function assertAccountApplies(actionCommand: Command, globals: GlobalOpti
   if (globals.account === undefined || ACCOUNT_SCOPED_COMMANDS.has(actionCommand)) return;
   throw new CliValidationError(
     `--account does not apply to \`kash ${commandPath(actionCommand)}\`.`,
-    'Only commands that act for an account take it: trade, portfolio, redeem, trace, conversations and requests. Remove --account.',
+    'Only commands that act for an account take it: trade, portfolio, balance, redeem, trace, conversations and requests. Remove --account.',
     'account'
   );
 }
@@ -183,7 +183,7 @@ export function accountOption(globals: GlobalOptions): { readonly account?: stri
   return globals.account === undefined ? {} : { account: globals.account };
 }
 
-function commandPath(cmd: Command): string {
+export function commandPath(cmd: Command): string {
   const names: string[] = [];
   for (let c: Command | null = cmd; c?.parent; c = c.parent) names.unshift(c.name());
   return names.join(' ');

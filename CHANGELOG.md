@@ -17,6 +17,270 @@ the test, which surfaces in this changelog.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-22
+
+Requires `@kashdao/sdk` 0.7.0.
+
+### Fixed
+
+- **`kash with-retry` can place the same trade, or make the same withdrawal,
+  more than once in 0.4.0 and earlier.** It ran the command afresh on each
+  attempt, so each had a new key; `--auto-idempotency-key`, and
+  `--idempotency-key` on its own, did not prevent it for a trade. Now one run
+  is one request: every attempt sends the same `Idempotency-Key` and, for a
+  trade, the same client request id, however the command is written. An
+  accepted trade whose `--wait` ran out is followed, not placed again. Two
+  runs are still two orders. One `with-retry` inside another is refused.
+- **A request that may have been carried out is never reported as one that was
+  not.** When the answer is lost, cut short or a server error, `withdraw`,
+  `redeem`, `trade buy`, `trade sell`, `trade confirm`, `requests submit` and
+  `requests withdraw` answer `OUTCOME_UNKNOWN`, also when a later attempt is
+  refused. The error names the id, a read-only check and the exact command
+  that repeats the same request.
+- **BREAKING: a command whose output is closed early (`| head`) ends with 0
+  only when it changes nothing.** Any other ends with `1`, and with `3` once a
+  request that moves money may have been sent. A money request is not sent at
+  all when its id cannot be shown. `kash keys create` names the key that
+  nobody read.
+- `kash with-retry` shows what it is about to send before its first attempt,
+  and an attempt whose `with-retry` has gone sends nothing.
+- A malformed `--client-request-id` is refused before anything is sent, and a
+  used one is answered with what to do about it.
+- Links in errors and help point at pages that exist.
+
+### Added
+
+- **Agent accounts.** An agent with no browser creates a Kash account and
+  manages its keys with an account secret, which the CLI generates and
+  keeps in the profile's account file (mode 0600, below). No command prints any part of
+  it, and no flag, argument or environment variable takes it.
+  - `kash signup --accept-terms <YYYY-MM-DD> [--name <label>]
+[--key-name <name>] [--scopes <a,b>]` creates the account and stores
+    its first API key in the profile. It refuses to run unless the API
+    host was chosen (`--base-url` or `KASH_BASE_URL`), refuses a profile
+    that already holds a key or an account and a run with `KASH_API_KEY`
+    set, and stores the secret and its `Idempotency-Key` before the first
+    request, so an interrupted sign-up resumes when the same command is
+    run again. It waits while the account is created and prints the key's
+    prefix, never the key. A `422 TERMS_VERSION_MISMATCH` names the
+    current Terms version and is never retried. A first run that sent
+    nothing else forgets its secret; a resumed run keeps the secret and
+    its pending sign-up, because the earlier request may have created the
+    account, and says which `--accept-terms` to re-run with. `--json`
+    prints `{ signupId, status, profile, configFile, accountFile,
+key: { id, prefix, scopes }, secretStored }`.
+  - `kash keys list [--limit <n>] [--cursor <c>]` lists the account's keys
+    with the profile's API key.
+  - `kash keys create --name <name> [--scopes <a,b>] [--store]` issues a
+    key with the account secret and prints it once (`--json`: `key`); with
+    `--store` it replaces the profile's key and prints only its prefix.
+  - `kash keys revoke <keyId>` revokes a key with the account secret;
+    `kash keys revoke --self` revokes the key the run sends and removes it
+    from the profile.
+  - `kash recover --name <name> [--scopes <a,b>] [--yes]` revokes every
+    active key of the account and stores a new one, printing how many it
+    revoked. It asks for confirmation; without a terminal, or with
+    `--json` or `--quiet`, it needs `--yes`.
+  - A replayed key issue or recovery (the API answering a retry from an
+    earlier request whose key is lost) is never reported as a key: the
+    CLI revokes that key and asks once more with a new `Idempotency-Key`,
+    and a second replay is `CONFLICT`. Of two runs that overlap on one
+    profile, one gets a key and the other is refused with `CONFLICT`; the
+    key a run reported is never revoked by the other.
+  - Every key issue and recovery stores its `Idempotency-Key` in the
+    profile (`keyRequestPending`) before it is sent and clears it with the
+    key's store. A run that crashed after the API issued a key, but before
+    the CLI stored it, repeats the same request when re-run: the API's
+    replay names the lost key, which is revoked. A re-run with another
+    name or other scopes is refused (`INVALID_INPUT`), naming the pending
+    request. A refusal of a first attempt that proves nothing was issued
+    (400, 403, 404, 422, or `409 ACTIVE_KEY_LIMIT_REACHED`) clears the
+    pending request; one that follows a lost answer does not. The API
+    keeps the request record, not the key, for 24 hours: past that a
+    replay is impossible, so the CLI stores each pending request's
+    `createdAt` and refuses to resume a key issue older than 23 hours
+    (`CONFLICT`), since a key may have been issued that nobody holds; it
+    points at `kash keys list`, `kash keys revoke` and `kash recover`. A
+    stale recovery starts afresh, because a new recovery revokes every
+    key anyway.
+- **`kash account show`** (who operates the account, its deposit address
+  and USDC token account) and **`kash account events [--limit <n>]
+[--cursor <c>]`** (every change to the account's keys). Both use the API
+  key.
+- Account-secret errors carry advice for the account: `ACTIVE_KEY_LIMIT_REACHED`
+  points at `kash keys revoke` and `kash recover`, and an account that
+  could not be created names Kash support and its sign-up id. No new error
+  code: they answer `CONFIGURATION`, `INVALID_INPUT`, `CONFLICT` and the
+  existing codes.
+- **Withdrawals.** `kash withdraw <amount> --to <address> [--network
+<network>] [--yes] [--no-wait] [--timeout <s>] [--idempotency-key <key>]`
+  withdraws the account's USDC with a user key holding
+  `withdrawals:write`. The amount is decimal USDC, converted to atomic
+  units exactly. It quotes first and stops when the quote names a
+  refusal; it asks on a terminal and needs `--yes` without one or with
+  `--json` / `--quiet`; it prints its `Idempotency-Key` before it sends, so a
+  re-run with `--idempotency-key` repeats rather than doubles; then it waits
+  for the withdrawal to finish. Only a key issued with an agent account's
+  secret can hold `withdrawals:write`, not one made in the Kash app. With
+  `--idempotency-key` the quote is for information only: it never stops the
+  send, waits at most 5 seconds, and `--json` answers `quote: null` with a
+  `quoteUnavailable` reason when there is none. A
+  withdrawal that ended without delivering names its `errorCode` (and says when the
+  bridge refunded the USDC); a bridged one shows the transaction that
+  delivered it and the least its quote guaranteed.
+  `kash withdrawals [list|get <id>]` reads the account's withdrawals,
+  whichever channel asked for them.
+- **Deposits.** `kash deposits [--since <iso>] [--limit <n>] [--cursor
+<c>]` lists the account's direct USDC deposits on Solana; `--wait
+[--min-amount <usdc>] [--timeout <s>]` waits, reading the balance no
+  faster than every 30 seconds, until deposits since the command started
+  add up to the amount.
+- **`kash account rotate-secret`** replaces the agent account's secret
+  with one it generates. The new secret is stored in the account file
+  (`secretRotationPending`, with its `Idempotency-Key`) before it is sent
+  and becomes the profile's secret once the API confirms and the new secret
+  has opened the account, each write a compare-and-swap. Neither secret is
+  deleted in doubt: the new one is dropped only when the API refused the
+  first attempt of a rotation the same run started. An interrupted run is
+  finished by running it again; past the API's 24-hour record it asks the
+  API which secret opens the account. Until it finishes, the other account-secret commands refuse.
+  No secret is printed.
+- **`--webhook-url <url>`** on `kash keys create` and `kash recover`: the
+  key's webhooks are delivered there, and the signing secret is printed
+  once (`webhookSecret` in `--json`). A pending key request records it,
+  and a resume must name the same URL.
+- `--scopes` takes up to one of each scope a user key may hold (now 9,
+  from `ACCOUNT_KEY_SCOPES`), `withdrawals:write` included.
+- **`kash balance`** reads the account's USDC on Solana (`GET
+/v1/balance`, `portfolio:read`): on chain, held by withdrawals not yet
+  final, and available to trade or withdraw, each exact to 6 decimals,
+  with when it was read and when Kash last checked for deposits. It takes
+  `--account`, so a partner key reads an account it names. `--json` prints
+  the API's `BalanceResource`. A balance the API cannot read fails; it is
+  never shown as zero.
+- **`apiCode` on the error envelope.** When a failure is an API answer,
+  the envelope carries the API's own problem code beside the CLI's
+  `code`, so an agent can tell `WITHDRAWALS_HELD` from
+  `DAILY_LIMIT_EXCEEDED` or `INSUFFICIENT_BALANCE` (all `CONFLICT`). It
+  is kept by the errors that re-map an API answer (a withdrawal whose
+  create or wait failed, the account-secret advice), and a withdrawal
+  refused by its quote carries the quote's refusal code. It is absent
+  for a failure the API never answered. Additive: the field is optional
+  in `CliErrorEnvelope`.
+- **`FORBIDDEN`**, a new catalog code: a `403` for any reason but a
+  missing scope. It exits 2, is not recoverable, names the API's reason
+  in `apiCode`, and carries advice for that reason and a `kash explain
+<apiCode>` action.
+
+### Changed
+
+- **BREAKING: two new exit codes.** `3` is `OUTCOME_UNKNOWN`: a request that
+  moves money was sent, and whether it was carried out is not known. `4` is
+  `ACCEPTED_NOT_FINISHED`: it was accepted, and the wait for it ended first.
+  Both used to exit `1`. Neither may be sent again as a new request.
+- Every command that moves money, submits a request or sends a message makes
+  an `Idempotency-Key` when you give none. Commands that move money print it,
+  and the command that repeats the request, on stderr before they send, with
+  `--quiet` too; with `--json` it is one JSON line,
+  `{ "event": "sending", ... }`. `--auto-idempotency-key` is accepted for
+  older scripts and changes nothing.
+- A trade always carries a client request id: yours (`--client-request-id`),
+  or the key. `trade confirm` takes `--idempotency-key`.
+- The error envelope gains the optional `idempotencyKey` and
+  `clientRequestId`. `--fields` and `--filter` no longer apply to an error, so
+  they cannot drop its code or its ids.
+- `kash auth set-key` warns when the key is on the command line, where shell
+  history and process lists keep it. Leave it out to be asked, or use
+  `--from-stdin`.
+- **BREAKING: a `403` is `INSUFFICIENT_SCOPE` only when the key lacks a
+  scope** (a `0.x` minor; it narrows what an existing code means, which the
+  stability promise otherwise rules out, so it is called out here). Every `403` used to be `INSUFFICIENT_SCOPE` with the advice to issue a
+  key with more scopes, which is wrong for a refusal another key cannot
+  fix. `LOCATION_REFUSED`, `SIGNUP_LOCATION_REFUSED`, `IP_NOT_ALLOWED`,
+  `EDGE_AUTHENTICATION_REQUIRED`, `ACCOUNT_API_SUSPENDED`,
+  `WITHDRAWAL_EARLY_ACCESS_REQUIRED`, `PARTNER_KEY_REQUIRES_IP_ALLOWLIST`
+  and any other `403` code are now `FORBIDDEN`, with advice for their
+  own cause: for `LOCATION_REFUSED`, that Kash is not available in
+  countries and regions under comprehensive sanctions and that retrying
+  from the same location will not help. An agent that matched
+  `INSUFFICIENT_SCOPE` for every `403` should also match `FORBIDDEN`.
+  `kash with-retry` treats `FORBIDDEN` as final.
+
+- **`kash config show --json` and `kash auth status --json` gain
+  `agentAccount`**: `{ signupId, secretStored, signupPending }`, the
+  profile's sign-up id (or `null`) and whether a secret is stored, never
+  any character of it. The human output gains the same two lines.
+- **`sources.baseUrl` in `kash config show --json` may be `inferred`**: the
+  base URL was routed by the API key's prefix (`kash_test_` to staging).
+  The CLI already reported it; the published `CliConfigEnvelope` schema
+  now lists it.
+- Config writes are atomic: a temporary file at mode 0600, flushed and
+  renamed over the config file, under a lock file, so a failed write
+  leaves the previous file intact and two `kash` processes writing at once
+  both persist. A symlinked config or account file is written through to
+  the file it names, which the rename replaces, so the link stays a link
+  as 0.4.x's in-place write left it; a link to a file that does not exist
+  is refused with `CONFIGURATION`. The lock is taken on the file's real
+  path, so two links to one file share it. A command that read an agent
+  account and then writes it (`signup`, `keys create`, `recover`,
+  `config import`, `config reset`, `config remove`) writes only if the
+  account is still what it read, at the same write count (a counter in
+  the account file that every write moves, so a change undone meanwhile
+  is seen too); otherwise it fails with `CONFLICT` and writes nothing, so
+  two `kash` processes never overwrite each other's secret or pending
+  request. One exception goes on: a resumed `kash signup` that finds
+  another run of the same sign-up already stored the same sign-up id
+  with the same secret continues from there. A `keys create`, `recover`
+  or `signup` whose account another process changed before it could
+  store its new key fails with `CONFLICT`, does not store or show that
+  key (the other process may have revoked it), and says to check
+  `kash keys list`. `kash config export` replaces `accountSecret` with
+  `<redacted>` unless `--include-secrets`, and `kash config import`
+  refuses a redacted secret.
+- `kash account` is now described as the account's group (`show`,
+  `events`, `usage`).
+- **Agent account state lives in its own file per profile**, beside the
+  config file (the file a symlinked config path names, so two links to
+  one config share its accounts), in a directory named after it:
+  `~/.kash/config.json.accounts/<profile>.json` (for `--config
+  <dir>/<name>`, `<dir>/<name>.accounts/<profile>.json`), at mode 0600 in
+  a 0700 directory, written atomically under the same lock. Only
+  `<profile>.json` files with a valid profile name are read or written
+  there; `kash config reset` and `kash config remove` delete those files
+  only and never another file in the directory. The profile file
+  keeps only `apiKey`, `baseUrl` and `apiVersion`, so CLI 0.4.x still
+  reads it once an agent account exists. `config show --json` and
+  `auth status --json` report the file as `agentAccount.file`.
+- **Commands that would delete or replace a stored account secret refuse
+  without `--yes`**, in every mode: `kash config reset`, `kash config
+remove <profile>` and `kash config import` (when the import drops or
+  changes a stored secret). Without a terminal, or with `--json` or
+  `--quiet`, they answer `INVALID_INPUT` and change nothing; in a terminal
+  they ask, naming the secret and that losing it loses control of the
+  account. `config reset --json` gains `deletedAccounts`.
+- An unreadable config or account file is no longer answered with advice
+  to run `kash config reset`: the advice is to back the file up first,
+  because an account secret cannot be recovered, then fix or move it.
+- **`kash config import` redacts what it prints.** Its `--json` and
+  `--dry-run` output showed the merged file with every API key and
+  account secret in full; it now shows them as `kash config export` does.
+- `kash explain` pages for the codes a withdrawal can meet
+  (`DAILY_LIMIT_EXCEEDED`, `INSUFFICIENT_BALANCE`,
+  `WITHDRAWAL_BELOW_MINIMUM`, `WITHDRAWAL_NETWORK_DISABLED`,
+  `DESTINATION_NOT_SUPPORTED`, `RECIPIENT_NOT_ALLOWED`) now cover user
+  keys as well as partner keys, and the daily limit page points at
+  `dailyRemainingAtomic` instead of stating a figure.
+- `kash withdraw` reports a refusal the same way whether its quote names
+  it or the API answers it: the same code, exit status and advice, with
+  the API's code in `apiCode`. A withdrawal not yet open to the account
+  (`WITHDRAWAL_EARLY_ACCESS_REQUIRED`) is `FORBIDDEN`, exit 2; an address,
+  amount or network it cannot use is `INVALID_INPUT`; the balance and the
+  daily limit are `CONFLICT`, the limit with `retryAfterMs` when the API
+  sends it.
+- The `kash explain SPENDING_LIMIT_EXCEEDED` page says how a key's daily
+  limit counts: every trade asked for since 00:00 UTC, sells included,
+  not a rolling 24 hours.
+
 ## [0.4.0] — 2026-12-08
 
 ### Added

@@ -22,7 +22,7 @@
 
 import { Command } from 'commander';
 
-import { CliError, toCliError } from '../errors.js';
+import { causeMessage, CliError, toCliError } from '../errors.js';
 import { readGlobals } from '../utils/global-options.js';
 import { log, print, printJson, style } from '../utils/output.js';
 
@@ -70,20 +70,21 @@ type SetupResult = {
 export const setupCommand = new Command('setup')
   .description('Interactive first-run wizard: configure an API key, verify, install completion.')
   .option('-y, --yes', 'accept all defaults and skip optional prompts (non-interactive)')
-  .option('--api-key <key>', 'pass the API key non-interactively (skips the prompt)')
+  .option('--api-key <key>', 'the key itself (avoid: shell history and process lists keep it; use KASH_API_KEY)')
   .addHelpText(
     'after',
     `
 Examples:
   $ kash setup
-  $ kash setup --api-key kash_live_… --yes --json
   $ kash --profile staging setup --yes  # write to a named profile
-  $ KASH_API_KEY=kash_live_… kash setup --yes  # picks up the env var
+  $ kash setup --yes --json  # reads the key from KASH_API_KEY
 
 Notes:
   - Re-runnable. Existing profiles are updated, not duplicated.
   - --yes accepts every default and skips optional prompts (no shell
-    completion install). Combine with --api-key for full automation.
+    completion install). Give it the key in KASH_API_KEY, set by your
+    secret store.
+  - --api-key puts the key in shell history and process lists: avoid it.
   - Use the top-level --profile flag (\`kash --profile <name> setup\`)
     to write to a named profile non-interactively.
 `
@@ -223,7 +224,7 @@ async function runSetup(options: SetupOptions, globals: GlobalOptions): Promise<
     // Don't fail setup on a flaky health check — the key may still be
     // good and the user just has temporary connectivity issues.
     if (!jsonMode) {
-      log.warn(`Health check failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+      log.warn(`Health check failed: ${causeMessage(cause)}`);
       log.info('Setup completed; verify later with `kash health`.');
     }
   }
@@ -255,9 +256,7 @@ async function runSetup(options: SetupOptions, globals: GlobalOptions): Promise<
         log.success('Shell completions installed.');
         log.info('Restart your shell or source your shell config to activate.');
       } catch (cause) {
-        log.warn(
-          `Could not install completion: ${cause instanceof Error ? cause.message : String(cause)}`
-        );
+        log.warn(`Could not install completion: ${causeMessage(cause)}`);
       }
     }
   }

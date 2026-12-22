@@ -38,7 +38,7 @@ Examples:
 
     if (result.profiles.length === 0) {
       log.info('No profiles configured.');
-      log.detail('Hint', "Run 'kash auth set-key <key>' to create the default profile.");
+      log.detail('Hint', "Run 'kash auth set-key' to create the default profile.");
       return;
     }
 

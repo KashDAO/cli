@@ -2,29 +2,39 @@
  * Shared "place a trade" implementation for `buy` and `sell`.
  *
  * The two commands differ only in the `side` field, so the heavy
- * lifting — input validation, idempotency wiring, optional polling,
- * 202-confirmation rendering — lives here.
+ * lifting — input validation, optional polling, 202-confirmation
+ * rendering — lives here. The order's identity, and what is said when its
+ * answer is lost, come from `utils/money-request.ts`: every trade carries a
+ * `clientRequestId`, so repeating one never places a second.
  */
 
 import ora from 'ora';
 
-import { CliValidationError, toCliError } from '../../errors.js';
+import { CliValidationError } from '../../errors.js';
 import { buildClient } from '../../utils/client.js';
 import { capitalize, colorStatus, formatUsdcDecimal, shortId } from '../../utils/formatting.js';
 import { accountOption, parsePositiveInt } from '../../utils/global-options.js';
-import { resolveIdempotencyKey } from '../../utils/idempotency.js';
+import {
+  previewIdempotencyKey,
+  withIdempotencyOptions,
+  type IdempotencyFlags,
+} from '../../utils/idempotency.js';
+import {
+  checkClientRequestId,
+  prepareMoneyRequest,
+  tradeClientRequestId,
+} from '../../utils/money-request.js';
 import { isQuiet, log, print, printJson, style } from '../../utils/output.js';
 import { parseOutcomeIndex, validateUsdcDecimalShape } from '../../utils/trade-input.js';
 
 import type { GlobalOptions } from '../../utils/global-options.js';
-import type { KashClient, TradeResource, TradeSide } from '@kashdao/sdk';
+import type { KashClient, TradeCreateResult, TradeResource, TradeSide } from '@kashdao/sdk';
+import type { Command } from 'commander';
 
-export type PlaceTradeOptions = {
+export type PlaceTradeOptions = IdempotencyFlags & {
   outcome: string;
   amount: string;
   wait?: boolean;
-  idempotencyKey?: string;
-  autoIdempotencyKey?: boolean;
   clientRequestId?: string;
   timeout?: string;
   pollInterval?: string;
@@ -36,13 +46,24 @@ export type PlaceTradeArgs = {
   side: TradeSide;
   options: PlaceTradeOptions;
   globals: GlobalOptions;
+  /** The command as it was run, to show how to repeat it. */
+  cmd: Command;
 };
+
+/** Register the options that name an order, shared by `buy` and `sell`. */
+export function withOrderOptions(cmd: Command): Command {
+  return withIdempotencyOptions(cmd).option(
+    '--client-request-id <id>',
+    'your own id for this order: with the same id it is placed once, however often it is sent (default: a new id, printed before the order is sent)'
+  );
+}
 
 export async function placeTrade({
   marketId,
   side,
   options,
   globals,
+  cmd,
 }: PlaceTradeArgs): Promise<void> {
   const json = globals.json;
   // marketId is enforced as a required positional by Commander; no
@@ -64,40 +85,33 @@ export async function placeTrade({
   // Shape-only validator — the decimal string goes to the SDK verbatim
   // rather than converted to atomic units, so only the shape is pinned.
   validateUsdcDecimalShape(amount, 'amount');
+  checkClientRequestId(options.clientRequestId);
 
   const timeoutMs = options.timeout ? parsePositiveInt(options.timeout, 'timeout') : 60_000;
   const pollIntervalMs = options.pollInterval
     ? parsePositiveInt(options.pollInterval, 'poll-interval')
     : 2_000;
 
-  // Resolve idempotency key. Explicit --idempotency-key wins; otherwise
-  // --auto-idempotency-key generates a UUID v4. The resolved value is
-  // surfaced on the response so an agent that retries a transient
-  // failure can re-use the same key.
-  const resolvedIdempotencyKey = resolveIdempotencyKey(options);
-  if (options.idempotencyKey === undefined && resolvedIdempotencyKey !== undefined && !json) {
-    log.detail('Generated Idempotency-Key', resolvedIdempotencyKey);
-  }
-
   // --dry-run short-circuits before the network call. We still validate
-  // inputs (above) and resolve the idempotency key so the envelope
-  // accurately reflects what a real invocation would send. Crucially,
+  // inputs (above) and show the key and id the flags name. Crucially,
   // we do NOT instantiate the SDK client — `buildClient` would fail on
   // a missing API key, but a dry-run preview should work without auth
   // so agents can plan trades against an unconfigured profile.
   if (options.dryRun === true) {
+    const idempotencyKey = previewIdempotencyKey(options);
+    const clientRequestId =
+      options.clientRequestId ??
+      (idempotencyKey === null ? undefined : tradeClientRequestId(idempotencyKey));
     const wouldSend = {
       marketId,
       outcomeIndex,
       amount,
       side,
-      ...(options.clientRequestId === undefined
-        ? {}
-        : { clientRequestId: options.clientRequestId }),
+      ...(clientRequestId === undefined ? {} : { clientRequestId }),
     };
     const envelope = {
       wouldSend,
-      idempotencyKey: resolvedIdempotencyKey ?? null,
+      idempotencyKey,
       endpoint: { method: 'POST' as const, path: '/v1/trades' as const },
     };
     if (json) {
@@ -111,114 +125,106 @@ export async function placeTrade({
     print(`  ${style.dim('Side       ')} ${side}`);
     print(`  ${style.dim('Outcome    ')} ${String(outcomeIndex)}`);
     print(`  ${style.dim('Amount     ')} ${amount} USDC`);
-    if (options.clientRequestId !== undefined) {
-      print(`  ${style.dim('Client req ')} ${options.clientRequestId}`);
-    }
-    if (resolvedIdempotencyKey !== undefined) {
-      print(`  ${style.dim('Idem. key  ')} ${resolvedIdempotencyKey}`);
+    print(`  ${style.dim('Client req ')} ${clientRequestId ?? '(made when it is sent)'}`);
+    if (idempotencyKey !== null) {
+      print(`  ${style.dim('Idem. key  ')} ${idempotencyKey}`);
     }
     print('');
     print(style.dim('Re-run without --dry-run to submit.'));
     return;
   }
 
-  let response;
+  const request = prepareMoneyRequest(cmd, {
+    subject: 'the trade',
+    done: 'placed',
+    check: 'kash trade list',
+    isTrade: true,
+    flags: options,
+  });
+  const { idempotencyKey, clientRequestId } = request.sent;
+  const { client } = await buildClient({ requireAuth: true, globals });
+  let response: TradeCreateResult;
+  await request.announce(globals);
   try {
-    const { client } = await buildClient({ requireAuth: true, globals });
     response = await client.trades.create(
       {
         marketId,
         outcomeIndex,
         amount,
         side,
-        ...(options.clientRequestId === undefined
-          ? {}
-          : { clientRequestId: options.clientRequestId }),
+        ...(clientRequestId === undefined ? {} : { clientRequestId }),
       },
-      {
-        ...(resolvedIdempotencyKey === undefined ? {} : { idempotencyKey: resolvedIdempotencyKey }),
-        ...accountOption(globals),
-      }
+      { idempotencyKey, ...accountOption(globals) }
     );
-
-    // Attach the idempotency key (if we generated one) so agents that
-    // retry can re-use it. Empty when neither flag was provided.
-    const augment = <T extends object>(payload: T): T & { idempotencyKey?: string } =>
-      resolvedIdempotencyKey === undefined
-        ? (payload as T & { idempotencyKey?: string })
-        : { ...payload, idempotencyKey: resolvedIdempotencyKey };
-
-    // The flat result (TradeResource + idempotent + optional confirmation) —
-    // see SDK's `TradeCreateResult`.
-    if (response.confirmation) {
-      if (json) {
-        printJson(augment(response));
-        return;
-      }
-      log.warn(
-        'High-value trade — server returned 202. Confirm with `kash trade confirm <id> <token>`.'
-      );
-      print(`  ${style.dim('Trade id   ')} ${response.id}`);
-      print(`  ${style.dim('Status     ')} ${colorStatus(response.status)}`);
-      print(`  ${style.dim('Token      ')} ${response.confirmation.token}`);
-      print(`  ${style.dim('Expires    ')} ${response.confirmation.expiresAt}`);
-      return;
-    }
-
-    if (!options.wait) {
-      if (json) {
-        printJson(augment(response));
-        return;
-      }
-      log.success(
-        `${capitalize(side)} accepted${response.idempotent ? ' (idempotent replay)' : ''}: ${shortId(response.id)}`
-      );
-      print(`  ${style.dim('Trade id   ')} ${response.id}`);
-      print(`  ${style.dim('Status     ')} ${colorStatus(response.status)}`);
-      print(`  ${style.dim('Amount     ')} ${formatUsdcDecimal(response.amount)}`);
-      log.info("Run 'kash trade status <id> --poll' to follow it to completion.");
-      return;
-    }
-
-    // --wait: poll until terminal. Partial-completion guard: the
-    // `client.trades.create` above already succeeded — `response.id`
-    // is server-assigned and the trade exists in the API. If the
-    // poll fails (timeout, transient network), surface the id so
-    // the operator can resume via `kash trade status <id> --poll`
-    // instead of losing the pointer to a created-but-unconfirmed
-    // trade.
-    let completed: TradeResource;
-    try {
-      completed = await waitForCompletion(client, response, {
-        timeoutMs,
-        pollIntervalMs,
-        json,
-        account: globals.account,
-      });
-    } catch (waitCause) {
-      if (json) {
-        printJson({
-          id: response.id,
-          status: response.status,
-          waited: false,
-          partial: true,
-        });
-      } else {
-        log.warn(
-          `Trade created but poll did not reach a terminal state. Resume with: kash trade status ${response.id} --poll`
-        );
-      }
-      throw waitCause;
-    }
-
-    if (json) {
-      printJson(augment({ ...completed, idempotent: response.idempotent, waited: true }));
-      return;
-    }
-    renderTerminal(completed);
   } catch (cause) {
-    throw toCliError(cause);
+    throw request.failed(cause);
   }
+
+  // The flat result (TradeResource + idempotent + optional confirmation) —
+  // see SDK's `TradeCreateResult`.
+  if (response.confirmation) {
+    if (json) {
+      printJson({ ...response, idempotencyKey });
+      return;
+    }
+    log.warn(
+      'High-value trade — server returned 202. Confirm with `kash trade confirm <id> <token>`.'
+    );
+    print(`  ${style.dim('Trade id   ')} ${response.id}`);
+    print(`  ${style.dim('Status     ')} ${colorStatus(response.status)}`);
+    print(`  ${style.dim('Token      ')} ${response.confirmation.token}`);
+    print(`  ${style.dim('Expires    ')} ${response.confirmation.expiresAt}`);
+    return;
+  }
+
+  if (!options.wait) {
+    if (json) {
+      printJson({ ...response, idempotencyKey });
+      return;
+    }
+    log.success(
+      `${capitalize(side)} accepted${response.idempotent ? ' (idempotent replay)' : ''}: ${shortId(response.id)}`
+    );
+    print(`  ${style.dim('Trade id   ')} ${response.id}`);
+    print(`  ${style.dim('Status     ')} ${colorStatus(response.status)}`);
+    print(`  ${style.dim('Amount     ')} ${formatUsdcDecimal(response.amount)}`);
+    log.info("Run 'kash trade status <id> --poll' to follow it to completion.");
+    return;
+  }
+
+  // --wait: poll until terminal. The trade exists by now, so a poll that
+  // ends first says so, with the id to follow, rather than fail as a trade
+  // that was not placed.
+  let completed: TradeResource;
+  try {
+    completed = await waitForCompletion(client, response, {
+      timeoutMs,
+      pollIntervalMs,
+      json,
+      account: globals.account,
+    });
+  } catch (cause) {
+    if (json) {
+      printJson({
+        id: response.id,
+        status: response.status,
+        waited: false,
+        partial: true,
+        idempotencyKey,
+        ...(clientRequestId === undefined ? {} : { clientRequestId }),
+      });
+    }
+    throw request.notFinished(cause, {
+      id: response.id,
+      command: `kash trade status ${response.id} --poll`,
+    });
+  }
+
+  if (json) {
+    printJson({ ...completed, idempotent: response.idempotent, waited: true, idempotencyKey });
+    return;
+  }
+  renderTerminal(completed);
 }
 
 async function waitForCompletion(

@@ -9,16 +9,21 @@
 import { Command } from 'commander';
 
 import { CliValidationError, toCliError } from '../../errors.js';
+import { cliConfigSchema } from '../../utils/config-file.js';
 import {
-  cliConfigSchema,
   updateConfig,
-  type CliConfig,
+  type ProfilePatch,
+  type ProfileField,
   type UpdateConfigResult,
 } from '../../utils/config-store.js';
 import { readGlobals } from '../../utils/global-options.js';
 import { log, printJson } from '../../utils/output.js';
 
-const TOP_LEVEL_KEYS = ['apiKey', 'baseUrl', 'apiVersion'] as const;
+const TOP_LEVEL_KEYS = [
+  'apiKey',
+  'baseUrl',
+  'apiVersion',
+] as const satisfies readonly ProfileField[];
 type TopLevelKey = (typeof TOP_LEVEL_KEYS)[number];
 
 export const setConfigCommand = new Command('set')
@@ -35,7 +40,7 @@ Examples:
   )
   .action(async (key: string, value: string, _opts, cmd: Command) => {
     const globals = readGlobals(cmd);
-    let patch: Partial<CliConfig>;
+    let patch: ProfilePatch;
     try {
       patch = buildPatchForKey(key, value);
     } catch (cause) {
@@ -73,14 +78,14 @@ function isTopLevelKey(value: string): value is TopLevelKey {
 }
 
 /** Resolve a key to a partial-config patch, validated against the schema. */
-function buildPatchForKey(key: string, value: string): Partial<CliConfig> {
+function buildPatchForKey(key: string, value: string): ProfilePatch {
   if (!isTopLevelKey(key)) {
     throw new CliValidationError(
       `Unknown config key "${key}".`,
       `Allowed keys: ${TOP_LEVEL_KEYS.join(', ')}.`
     );
   }
-  const candidate: Partial<CliConfig> = { [key]: value };
+  const candidate: ProfilePatch = { [key]: value };
   cliConfigSchema.parse(candidate);
   return candidate;
 }

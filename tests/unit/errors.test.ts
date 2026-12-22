@@ -262,7 +262,7 @@ describe('toCliError', () => {
         new KashAuthenticationError('bad key', { code: 'API_KEY_INVALID', statusCode: 401 })
       );
       expect(err.recoverable).toBe(true);
-      expect(err.docsUrl).toBe('https://kash.bot/docs/cli/authentication');
+      expect(err.docsUrl).toBe('https://docs.kash.bot/developer-docs/cli/auth');
       // Assert the *set* of action types — the catalog's ordering is
       // an implementation detail, not part of the contract. The
       // load-bearing invariant is "every expected action is present."
@@ -351,7 +351,7 @@ describe('toCliError', () => {
       const err = toCliError(new KashAbortedError('cancelled', { code: 'SDK_ABORTED' }));
       expect(err.code).toBe('ABORTED');
       expect(err.recoverable).toBe(false);
-      expect(err.docsUrl).toBe('https://kash.bot/docs/cli/troubleshooting');
+      expect(err.docsUrl).toBe('https://docs.kash.bot/developer-docs/cli/overview');
     });
 
     it('maps the SDK KashConfigurationError to CONFIGURATION with a check_input action', () => {
@@ -375,6 +375,8 @@ describe('toCliError', () => {
         toCliError(new KashAuthenticationError('x', { code: 'API_KEY_INVALID', statusCode: 401 }))
           .code,
         toCliError(new KashAuthorizationError('x', { code: 'INSUFFICIENT_SCOPE', statusCode: 403 }))
+          .code,
+        toCliError(new KashAuthorizationError('x', { code: 'LOCATION_REFUSED', statusCode: 403 }))
           .code,
         toCliError(new KashRateLimitError('x', { code: 'RATE_LIMIT_EXCEEDED', statusCode: 429 }))
           .code,
@@ -400,5 +402,225 @@ describe('toCliError', () => {
         expect(ERROR_CODES.has(code)).toBe(true);
       }
     });
+  });
+});
+
+/**
+ * `apiCode`: the API's own problem code on every API answer, kept through the
+ * wrappers that re-map an error, absent on a failure the API did not answer.
+ *
+ * Mutations:
+ * - `apiCodeOf` returning `undefined` -> every "carries apiCode" case red.
+ * - `toEnvelope` dropping `apiCode` -> "the envelope carries it" red.
+ * - `apiCodeOf` dropping the `SDK_` check -> "an SDK code is not an API
+ *   code" red.
+ */
+describe('apiCode', () => {
+  it.each([
+    [
+      'WITHDRAWALS_HELD',
+      new KashConflictError('held', { code: 'WITHDRAWALS_HELD', statusCode: 409 }),
+    ],
+    [
+      'DAILY_LIMIT_EXCEEDED',
+      new KashConflictError('limit', { code: 'DAILY_LIMIT_EXCEEDED', statusCode: 409 }),
+    ],
+    [
+      'INSUFFICIENT_BALANCE',
+      new KashConflictError('poor', { code: 'INSUFFICIENT_BALANCE', statusCode: 409 }),
+    ],
+    [
+      'API_KEY_REVOKED',
+      new KashAuthenticationError('x', { code: 'API_KEY_REVOKED', statusCode: 401 }),
+    ],
+    ['MARKET_NOT_FOUND', new KashNotFoundError('x', { code: 'MARKET_NOT_FOUND', statusCode: 404 })],
+    [
+      'RATE_LIMIT_EXCEEDED',
+      new KashRateLimitError('x', { code: 'RATE_LIMIT_EXCEEDED', statusCode: 429 }),
+    ],
+    [
+      'VALIDATION_FAILED',
+      new KashValidationError('x', { code: 'VALIDATION_FAILED', statusCode: 400 }),
+    ],
+    ['ROUTE_DISABLED', new KashMaintenanceError('x', { code: 'ROUTE_DISABLED', statusCode: 503 })],
+    [
+      'DEPENDENCY_UNAVAILABLE',
+      new KashServerError('x', { code: 'DEPENDENCY_UNAVAILABLE', statusCode: 503 }),
+    ],
+  ])('carries apiCode %s from an API answer', (apiCode, sdkError) => {
+    expect(toCliError(sdkError).apiCode).toBe(apiCode);
+  });
+
+  it('tells apart API codes that share one CLI code', () => {
+    const held = toCliError(
+      new KashConflictError('held', { code: 'WITHDRAWALS_HELD', statusCode: 409 })
+    );
+    const limit = toCliError(
+      new KashConflictError('limit', { code: 'DAILY_LIMIT_EXCEEDED', statusCode: 409 })
+    );
+    expect(held.code).toBe('CONFLICT');
+    expect(limit.code).toBe('CONFLICT');
+    expect(held.apiCode).not.toBe(limit.apiCode);
+  });
+
+  it('the envelope carries it, and omits it when absent', () => {
+    const fromApi = toCliError(
+      new KashConflictError('held', { code: 'WITHDRAWALS_HELD', statusCode: 409 })
+    ).toEnvelope() as { error: Record<string, unknown> };
+    expect(fromApi.error['apiCode']).toBe('WITHDRAWALS_HELD');
+
+    const local = new CliValidationError('bad').toEnvelope() as { error: Record<string, unknown> };
+    expect(local.error).not.toHaveProperty('apiCode');
+  });
+
+  it.each([
+    ['a network failure', new KashNetworkError('down', { code: 'SDK_NETWORK' })],
+    ['a timeout', new KashTimeoutError('slow', { code: 'SDK_TIMEOUT' })],
+    [
+      'an SDK code on a response (a body that is not JSON)',
+      new KashValidationError('not json', { code: 'SDK_CONTENT_TYPE', statusCode: 502 }),
+    ],
+    ['a plain error', new Error('boom')],
+  ])('is absent for %s', (_name, cause) => {
+    expect(toCliError(cause).apiCode).toBeUndefined();
+  });
+
+  it('is kept when a wrapper re-maps the error with it as the cause', () => {
+    const sdkError = new KashConflictError('held', { code: 'WITHDRAWALS_HELD', statusCode: 409 });
+    const mapped = toCliError(sdkError);
+    const rewrapped = new CliError(`Withdrawal w was made; ${mapped.message}`, {
+      code: mapped.code,
+      cause: sdkError,
+    });
+    const viaMapped = new CliError('again', { code: 'CONFLICT', cause: mapped });
+    expect(rewrapped.apiCode).toBe('WITHDRAWALS_HELD');
+    expect(viaMapped.apiCode).toBe('WITHDRAWALS_HELD');
+  });
+
+  it('an explicit apiCode wins over the cause', () => {
+    const err = new CliError('refused', { code: 'CONFLICT', apiCode: 'DAILY_LIMIT_EXCEEDED' });
+    expect(err.apiCode).toBe('DAILY_LIMIT_EXCEEDED');
+  });
+});
+
+/**
+ * A 403 that is not a missing scope is `FORBIDDEN`, with advice for its own
+ * cause and a concrete `kash explain <apiCode>` action.
+ *
+ * Mutations:
+ * - `forbiddenError` always taking the INSUFFICIENT_SCOPE branch -> every
+ *   "is FORBIDDEN" case red.
+ * - a `FORBIDDEN_ADVICE` entry removed -> its "advice names" case red.
+ * - `API_CODE_PATTERN` check removed -> "a code unfit for a command" red.
+ */
+describe('403 mapping', () => {
+  const forbidden = (code: string, message = 'Refused.', requestId?: string): CliError =>
+    toCliError(
+      new KashAuthorizationError(message, {
+        code,
+        statusCode: 403,
+        ...(requestId === undefined ? {} : { requestId }),
+      })
+    );
+
+  it('keeps INSUFFICIENT_SCOPE and its scope advice for a missing scope', () => {
+    const err = forbidden('INSUFFICIENT_SCOPE', 'Missing scope', 'req_1');
+    expect(err.code).toBe('INSUFFICIENT_SCOPE');
+    expect(err.apiCode).toBe('INSUFFICIENT_SCOPE');
+    expect(err.suggestion).toContain('missing the scope this command needs');
+    expect(err.requestId).toBe('req_1');
+  });
+
+  it('keeps INSUFFICIENT_SCOPE for a 403 that names no API code', () => {
+    const err = toCliError(new KashAuthorizationError('no scope', { code: 'INSUFFICIENT_SCOPE' }));
+    expect(err.code).toBe('INSUFFICIENT_SCOPE');
+    expect(err.apiCode).toBeUndefined();
+  });
+
+  it.each([
+    ['LOCATION_REFUSED', 'countries and regions under comprehensive sanctions'],
+    ['LOCATION_REFUSED', 'Retrying from the same location will not help'],
+    ['SIGNUP_LOCATION_REFUSED', 'Retrying from the same location will not help'],
+    ['IP_NOT_ALLOWED', 'IP allowlist'],
+    ['EDGE_AUTHENTICATION_REQUIRED', 'edge network'],
+    ['ACCOUNT_API_SUSPENDED', 'suspended'],
+    ['WITHDRAWAL_EARLY_ACCESS_REQUIRED', 'Withdraw in the Kash app'],
+    ['PARTNER_KEY_REQUIRES_IP_ALLOWLIST', '/16 or narrower'],
+  ])('%s is FORBIDDEN and the advice names "%s"', (apiCode, phrase) => {
+    const err = forbidden(apiCode);
+    expect(err.code).toBe('FORBIDDEN');
+    expect(err.apiCode).toBe(apiCode);
+    expect(err.exitCode).toBe(EXIT_CODES.AUTH);
+    expect(err.recoverable).toBe(false);
+    expect(err.suggestion).toContain(phrase);
+    expect(err.suggestion).not.toContain('scope this command needs');
+    expect(err.docsUrl).toBe(`https://docs.kash.bot/developer-docs/api-errors/${apiCode}`);
+    expect(err.actions).toEqual([
+      {
+        type: 'run_command',
+        command: `kash explain ${apiCode}`,
+        description: `Read what ${apiCode} means and how to fix it.`,
+      },
+    ]);
+  });
+
+  it.each([
+    'FORBIDDEN',
+    'LOCATION_REFUSED',
+    'SIGNUP_LOCATION_REFUSED',
+    'IP_NOT_ALLOWED',
+    'EDGE_AUTHENTICATION_REQUIRED',
+    'ACCOUNT_API_SUSPENDED',
+    'WITHDRAWAL_EARLY_ACCESS_REQUIRED',
+    'PARTNER_KEY_REQUIRES_IP_ALLOWLIST',
+  ])('`kash explain %s` resolves, so the action runs', async (code) => {
+    const { lookupErrorCode } = await import('../../src/error-catalog.js');
+    const { API_ERROR_DOCS } = await import('../../src/api-error-bundle.generated.js');
+    expect(lookupErrorCode(code) ?? API_ERROR_DOCS[code]).toBeDefined();
+  });
+
+  it.each(['ACCOUNT_API_SUSPENDED', 'SIGNUP_LOCATION_REFUSED'])(
+    'the account-secret mapper keeps FORBIDDEN and its action for %s',
+    async (apiCode) => {
+      const { toAgentAccountCliError } = await import('../../src/utils/agent-account.js');
+      const err = toAgentAccountCliError(
+        new KashAuthorizationError('Refused.', { code: apiCode, statusCode: 403 }),
+        { signupId: 'b3f1c2d4-5e6f-4a7b-8c9d-0e1f2a3b4c5d' }
+      );
+      expect(err.code).toBe('FORBIDDEN');
+      expect(err.apiCode).toBe(apiCode);
+      expect(err.actions[0]).toMatchObject({ command: `kash explain ${apiCode}` });
+    }
+  );
+
+  it('a WAF LOCATION_REFUSED with no requestId still maps, with no requestId', () => {
+    const envelope = forbidden('LOCATION_REFUSED').toEnvelope() as {
+      error: Record<string, unknown>;
+    };
+    expect(envelope.error).toMatchObject({ code: 'FORBIDDEN', apiCode: 'LOCATION_REFUSED' });
+    expect(envelope.error).not.toHaveProperty('requestId');
+  });
+
+  it('a 403 code the CLI has no advice for gets advice built from the server message', () => {
+    const err = forbidden('ORGANIZATION_INACTIVE', 'The account is inactive.');
+    expect(err.code).toBe('FORBIDDEN');
+    expect(err.suggestion).toBe(
+      'Kash refused the request (ORGANIZATION_INACTIVE): The account is inactive. A key with more scopes will not help. Run `kash explain ORGANIZATION_INACTIVE` for the cause and what to do.'
+    );
+  });
+
+  it('a code named like an Object.prototype member gets the server-message advice', () => {
+    const err = forbidden('constructor', 'Refused');
+    expect(typeof err.suggestion).toBe('string');
+    expect(err.suggestion).toContain('Kash refused the request (constructor): Refused.');
+  });
+
+  it('a code unfit for a command gets no run_command action and no docs URL', () => {
+    const err = forbidden('BAD; rm -rf ~', 'Refused');
+    expect(err.code).toBe('FORBIDDEN');
+    expect(err.apiCode).toBe('BAD; rm -rf ~');
+    expect(err.actions).toEqual([]);
+    expect(err.docsUrl).toBeUndefined();
+    expect(err.suggestion).not.toContain('kash explain');
   });
 });

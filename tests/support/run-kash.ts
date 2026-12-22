@@ -1,0 +1,77 @@
+/**
+ * Run `kash` from source as a real process, the way a shell or a script
+ * does, so a test sees its exit status, both streams and what it sent.
+ */
+
+import { spawn, type ChildProcess } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const ENTRY = resolve(import.meta.dirname, '../../src/index.ts');
+/** Runs TypeScript. A test that changes `NODE_OPTIONS` keeps it. */
+export const TSX = pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href;
+
+export type Run = {
+  readonly status: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+};
+
+export type Kash = {
+  /** The config file every run of this home uses. */
+  readonly configPath: string;
+  readonly start: (args: readonly string[]) => { child: ChildProcess; done: Promise<Run> };
+  readonly run: (...args: string[]) => Promise<Run>;
+  /** Run a script that calls `kash` by name, with more environment if given. */
+  readonly script: (
+    command: string,
+    args: readonly string[],
+    more?: Readonly<Record<string, string>>
+  ) => Promise<Run>;
+};
+
+/** A `kash` with a home of its own and no other setting than `env`. */
+export function kashAt(baseUrl: string, env: Readonly<Record<string, string>> = {}): Kash {
+  const home = mkdtempSync(join(tmpdir(), 'kash-run-'));
+  const configPath = join(home, 'config.json');
+  const settings = {
+    PATH: `${home}:${process.env['PATH'] ?? ''}`,
+    HOME: home,
+    // `with-retry` starts its attempts with the same Node options.
+    NODE_OPTIONS: `--import=${TSX}`,
+    KASH_CONFIG: configPath,
+    KASH_BASE_URL: baseUrl,
+    ...env,
+  };
+  const start: Kash['start'] = (args) => spawned(process.execPath, [ENTRY, ...args], settings);
+  // The `kash` a script finds on its PATH.
+  writeFileSync(join(home, 'kash'), `#!/bin/sh\nexec "${process.execPath}" "${ENTRY}" "$@"\n`, {
+    mode: 0o755,
+  });
+  return {
+    configPath,
+    start,
+    run: async (...args) => await start(args).done,
+    script: async (command, args, more = {}) =>
+      await spawned(command, args, { ...settings, ...more }).done,
+  };
+}
+
+function spawned(
+  command: string,
+  args: readonly string[],
+  env: Readonly<Record<string, string>>
+): ReturnType<Kash['start']> {
+  const child = spawn(command, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString()));
+  child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString()));
+  const done = new Promise<Run>((settle) => {
+    child.on('close', (status) => settle({ status, stdout, stderr }));
+  });
+  return { child, done };
+}

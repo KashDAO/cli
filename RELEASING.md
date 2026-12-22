@@ -79,8 +79,7 @@ version + date, leave a fresh empty `[Unreleased]` heading on top,
 and update the compare/release link footer.
 
 Land on monorepo `staging`. Monorepo `main` reaches the release when it next
-fast-forwards after a production release; nothing is committed on `main`
-(`docs/runbooks/promotion-and-deployment.md`, "kash `main`").
+fast-forwards after a production release; nothing is committed on `main`.
 
 ### 3. Sync to the mirror
 
@@ -111,10 +110,15 @@ What the script does:
    dep `@kashdao/sdk` rewritten to `^<published-version>` from its
    `package.json`).
 6. Commits with message `release: v<version>` and tags `v<version>`.
-7. Pushes `main` + the tag to the mirror.
+7. Pushes `main` and the tag to the mirror in one atomic push.
 
-`--dry-run` prepares the mirror tree without committing or pushing.
-`--skip-push` commits + tags locally but doesn't push.
+It refuses to push while the package has uncommitted changes. A repeat is
+safe: when the mirror already has the tree it only makes sure the tag names
+it, and creates the tag if it is missing. A tag that names another commit is
+refused, unless `--force-tag` moves it (only for a version nobody published).
+
+`--dry-run` and `--skip-push` commit and tag in the temp clone and push
+nothing.
 `--local-output=<path>` skips the clone entirely and just writes the
 prepared mirror tree to a local directory — best for inspection.
 
@@ -191,14 +195,16 @@ You'll be prompted for 2FA during the actual publish step.
 
 ### 5. Create the GitHub Release
 
-The mirror has no automated release drafting. After each publish,
-manually:
+When `gh` is on your PATH and signed in, `scripts/publish.sh` drafts the
+release on `KashDAO/cli` from the `CHANGELOG.md` section, against the tag
+the sync script pushed. The draft is not public until you publish it:
 
-1. Visit `https://github.com/KashDAO/cli/releases/new`.
-2. Choose the tag the sync script pushed (e.g. `v0.1.0`).
-3. Set release title to the version (`v0.1.0`).
-4. Paste the relevant `CHANGELOG.md` section into the description.
-5. Publish release.
+1. Visit `https://github.com/KashDAO/cli/releases` and open the draft.
+2. Check the title, the tag and the body.
+3. Publish release.
+
+If the script printed the manual URL instead, open it, choose the tag,
+paste the `CHANGELOG.md` section and publish.
 
 ### 6. Smoke-test from a clean environment
 
@@ -223,6 +229,23 @@ bash packages/cli/scripts/homebrew/render-formula.sh <version>
 ```
 
 …then commit the rendered formula to `KashDAO/homebrew-tap`.
+
+### 8. Publish the ClawHub skill
+
+The skill in `packages/cli/clawhub` installs `@kashdao/cli@latest`, so
+publish it only after the new CLI version is live on npm. Name the slug
+and the version: without them the ClawHub CLI takes the slug from the
+folder name, which would create a second listing called `clawhub`, and
+picks its own version number.
+
+```sh
+clawhub skill publish packages/cli/clawhub --slug kashdao-cli \
+  --name "KashDAO CLI" --version <version> --dry-run
+clawhub skill publish packages/cli/clawhub --slug kashdao-cli \
+  --name "KashDAO CLI" --version <version>
+```
+
+`<version>` is the `version` in the front matter of `SKILL.md`.
 
 ## Hotfix process
 

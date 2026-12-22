@@ -37,6 +37,13 @@ export type ClientOptions = {
   /** When true, throw `CliError` if no API key is configured. */
   readonly requireAuth?: boolean;
   /**
+   * When true, build the client without the profile's API key. For the
+   * agent account commands, whose routes take the account secret and no
+   * key: a key from another account never travels with an owner credential
+   * (the SDK also sends none on those routes).
+   */
+  readonly omitApiKey?: boolean;
+  /**
    * Global flags from the root program. Optional so internal callers
    * (and tests) can build a client without going through Commander.
    */
@@ -68,7 +75,7 @@ export async function buildClient(opts: ClientOptions = {}): Promise<BuiltClient
   const baseUrl = globals?.baseUrl ?? config.baseUrl;
 
   const client = new KashClient({
-    ...(config.apiKey === undefined ? {} : { apiKey: config.apiKey }),
+    ...(config.apiKey === undefined || opts.omitApiKey === true ? {} : { apiKey: config.apiKey }),
     baseUrl,
     ...(globals?.maxRetries === undefined ? {} : { maxRetries: globals.maxRetries }),
     ...(globals?.timeoutMs === undefined ? {} : { timeoutMs: globals.timeoutMs }),

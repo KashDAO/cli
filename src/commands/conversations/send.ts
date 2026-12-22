@@ -61,7 +61,7 @@ Market text is drafted in English whatever language you write in.
 Examples:
   $ kash conversations send 4a2e... "Will Calgary get 10 cm of snow on 1 December?" --wait
   $ kash conversations send 4a2e... "Yes, create it" --create-market --wait
-  $ kash conversations send 4a2e... "Make it end on Friday" --timezone America/Edmonton --auto-idempotency-key --json --quiet
+  $ kash conversations send 4a2e... "Make it end on Friday" --timezone America/Edmonton --json --quiet
 `
   )
   .action(async (conversationId: string, content: string, options: SendOptions, cmd: Command) => {
@@ -87,7 +87,7 @@ Examples:
           ...(options.createMarket === true ? { declaredAction: 'create_market' as const } : {}),
           ...(options.timezone === undefined ? {} : { timezone: options.timezone }),
         },
-        { ...(idempotencyKey === undefined ? {} : { idempotencyKey }), ...account }
+        { idempotencyKey, ...account }
       );
       ({ message, idempotentReplay } = sent);
     } catch (cause) {
@@ -96,7 +96,7 @@ Examples:
     const sentFacts = {
       ...message,
       idempotentReplay,
-      ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+      idempotencyKey,
     };
 
     if (options.wait !== true) {
@@ -105,7 +105,7 @@ Examples:
         return;
       }
       log.success(`Message ${message.id} sent${idempotentReplay ? ' (idempotent replay)' : ''}.`);
-      if (idempotencyKey !== undefined) print(`  ${style.dim('Idem. key  ')} ${idempotencyKey}`);
+      print(`  ${style.dim('Idem. key  ')} ${idempotencyKey}`);
       log.info(`Read the reply with: kash conversations messages ${conversationId}`);
       return;
     }

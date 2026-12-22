@@ -10,6 +10,8 @@ import Table from 'cli-table3';
 
 import { style } from './output.js';
 
+import type { AgentAccountView } from './config-store.js';
+
 /**
  * ASCII ellipsis used for all truncation glyphs. We use three dots
  * rather than the Unicode horizontal-ellipsis (U+2026) because the
@@ -60,6 +62,23 @@ export function truncate(s: string, max: number): string {
 export function redact(key: string): string {
   if (codepointLength(key) <= 8) return '***';
   return `${codepointSlice(key, 0, 8)}${ELLIPSIS}${codepointSlice(key, -4)}`;
+}
+
+/**
+ * The human lines for a profile's agent account, as `[label, value]`
+ * pairs: the sign-up id, "stored" or "none" for the secret, and the file
+ * that holds it. The view carries no character of the secret, so neither
+ * can these.
+ */
+export function agentAccountLines(
+  view: AgentAccountView
+): ReadonlyArray<readonly [string, string]> {
+  const account = view.signupId ?? (view.signupPending ? '(sign-up pending)' : '(none)');
+  return [
+    ['Agent account', account],
+    ['Account secret', view.secretStored ? 'stored' : 'none'],
+    ...(view.file === null ? [] : [['Account file', view.file] as const]),
+  ];
 }
 
 /** Capitalise the first letter. Empty strings pass through. */

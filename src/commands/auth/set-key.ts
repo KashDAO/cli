@@ -1,10 +1,10 @@
 /**
  * `kash auth set-key [key]` — store an API key in `~/.kash/config.json`.
  *
- * Three input paths, each leaves no trace of the key in shell history:
+ * Three input paths. The last two leave no trace of the key:
  *
- *   1. Positional `<key>` — convenient for one-off use, but shows up
- *      in `~/.bash_history`. Kept for backward compat.
+ *   1. Positional `<key>` — kept for scripts that pass it, with a warning:
+ *      shell history and process lists keep the key.
  *   2. `--from-stdin` — pipe a key from a secret-store (`pass kash`,
  *      `1password read`, `aws secretsmanager`, …). The key is
  *      `.trim()`-ed so trailing newlines from the source are ignored.
@@ -32,8 +32,11 @@ type SetKeyOptions = {
 
 export const setKeyCommand = new Command('set-key')
   .description('Store an API key in ~/.kash/config.json (mode 0600).')
-  .argument('[key]', 'API key starting with "kash_" (omit to read from stdin or prompt)')
-  .option('--from-stdin', 'read the key from stdin (preferred for secret-store integration)')
+  .argument(
+    '[key]',
+    'the key itself (avoid: shell history and process lists keep it; leave it out to be asked)'
+  )
+  .option('--from-stdin', 'read the key from stdin, for a script or a secret store')
   .option(
     '--activate',
     "also switch the active profile to the one being written (default: leave the active profile unchanged — `kash auth set-key --profile staging` updates 'staging' but doesn't make it active; pass --activate or run `kash config use staging` separately)"
@@ -42,16 +45,13 @@ export const setKeyCommand = new Command('set-key')
     'after',
     `
 Examples:
-  # Interactive prompt (no shell history footprint).
+  # Asks for the key and does not show it.
   $ kash auth set-key
+  $ kash auth set-key --profile staging
 
   # Pipe from a secret store.
   $ pass show kash/api-key | kash auth set-key --from-stdin
   $ op read "op://Private/kash/api-key" | kash auth set-key --from-stdin
-
-  # Positional (convenient but shows up in ~/.bash_history).
-  $ kash auth set-key kash_live_abc...
-  $ kash auth set-key kash_test_abc... --profile staging
 `
   )
   .action(async (positional: string | undefined, options: SetKeyOptions, cmd: Command) => {
@@ -87,6 +87,12 @@ Examples:
       throw toCliError(cause);
     }
 
+    if (positional !== undefined) {
+      log.warn(
+        'The key was on the command line, so your shell history may hold it. Next time run `kash auth set-key` and paste it when asked, or use --from-stdin.'
+      );
+    }
+
     if (globals.json) {
       // Surface the actually-written profile (resolved from --profile,
       // KASH_PROFILE, file's currentProfile, or "default") so the JSON
@@ -111,7 +117,7 @@ Examples:
 
 /**
  * Resolve the API key from the three supported sources. Order:
- *   1. Positional argument (legacy, less secure — still works).
+ *   1. Positional argument (still works, with a warning).
  *   2. `--from-stdin` (read until EOF, trim, single key per stream).
  *   3. Interactive prompt (TTY only).
  *
@@ -144,7 +150,7 @@ async function resolveKey(positional: string | undefined, options: SetKeyOptions
   // data into the command).
   throw new CliValidationError(
     'No API key provided.',
-    'Pass the key positionally, use --from-stdin to read it from a pipe, or run interactively for a prompt.'
+    'Use --from-stdin to read the key from a pipe, or run `kash auth set-key` in a terminal, which asks for it.'
   );
 }
 

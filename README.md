@@ -6,7 +6,6 @@ Official command-line interface for the [Kash](https://kash.bot) prediction-mark
 [![types](https://img.shields.io/npm/types/@kashdao/cli.svg)](https://www.npmjs.com/package/@kashdao/cli)
 [![license](https://img.shields.io/npm/l/@kashdao/cli.svg)](./LICENSE)
 [![Node 22+](https://img.shields.io/node/v/@kashdao/cli.svg)](https://nodejs.org)
-[![Homebrew](https://img.shields.io/badge/homebrew-kashdao%2Ftap%2Fkash-orange)](https://github.com/KashDAO/homebrew-tap)
 
 Wraps [`@kashdao/sdk`](https://www.npmjs.com/package/@kashdao/sdk): API-key
 auth against the public REST API. **Non-custodial** — Kash is an interface to a
@@ -19,7 +18,7 @@ for the full statement.
 
 ```sh
 npm install -g @kashdao/cli
-kash auth set-key kash_live_…
+kash auth set-key          # asks for the key and does not show it
 kash markets list --status ACTIVE
 kash trade buy <market-id> --outcome 0 --amount 10 --wait
 ```
@@ -39,7 +38,7 @@ kash trade buy <market-id> --outcome 0 --amount 10 --wait
 
 ## Contents
 
-- [Install](#install) · [Quickstart](#quickstart) · [Authentication](#authentication)
+- [Install](#install) · [Quickstart](#quickstart) · [Authentication](#authentication) · [Agent accounts](#agent-accounts)
 - [Commands](#commands) · [Multi-profile workflow](#multi-profile-workflow)
 - [AI-agent / scripting mode](#ai-agent-scripting-mode) · [Webhook signing](#webhook-signing)
 - [Configuration reference](#configuration-reference) · [Operational flags](#operational-flags)
@@ -92,7 +91,8 @@ and `--dry-run` if you want to inspect the resolved command before running it.
 
 ```sh
 # 1. Configure an API key (create one under Settings → API Keys at https://app.kash.bot)
-kash auth set-key kash_live_…
+#    It asks for the key and does not show it.
+kash auth set-key
 
 # 2. Browse markets
 kash markets list --status ACTIVE
@@ -115,14 +115,17 @@ Create an API key under **Settings → API Keys** in the
 `kash_test_*` for Solana devnet — then store it locally with one of:
 
 ```sh
-# Persisted in ~/.kash/config.json (mode 0600)
-kash auth set-key kash_test_…
+# Persisted in ~/.kash/config.json (mode 0600). Asks for the key.
+kash auth set-key
 
-# Per-shell, no on-disk persistence
-export KASH_API_KEY=kash_test_…
+# The same from a secret store, for a script.
+op read "op://Private/kash/api-key" | kash auth set-key --from-stdin
+
+# For one shell only, nothing written to disk
+export KASH_API_KEY="$(op read 'op://Private/kash/api-key')"
 
 # Per-invocation, no persistence
-KASH_API_KEY=kash_live_… kash markets list
+KASH_API_KEY="$(op read 'op://Private/kash/api-key')" kash markets list
 ```
 
 Inspect the resolved auth state with `kash auth status` (offline; does not call
@@ -130,13 +133,139 @@ the API). When you need a fresh shell or to log out:
 
 ```sh
 kash auth logout            # clears apiKey from the active profile
-kash config reset --yes     # nuclear: deletes ~/.kash/config.json entirely
+kash config reset --yes     # nuclear: deletes ~/.kash/config.json and every agent account file
 ```
 
 Every authenticated `kash` command requires an API key. The CLI fails
 fast with a clear `AUTH_REQUIRED` message if no key is configured
 (`kash config show` to check). Per-key rate limits and audit
 attribution apply on every request.
+
+## Agent accounts
+
+An agent with no browser can create its own Kash account and keys. The
+account is owned by an **account secret** that `kash signup` generates
+and keeps in the profile's account file,
+`~/.kash/config.json.accounts/<profile>.json` (mode 0600). No command prints it, and no flag or environment variable
+takes it: whoever holds the file controls the account, so back it up.
+`kash config reset`, `kash config remove` and a `kash config import` that
+would drop or change a stored secret refuse without `--yes`, in every
+mode, because a lost secret cannot be recovered.
+
+```sh
+# Sign up in its own profile. Choose the API host: sign-up never
+# defaults to production. --accept-terms is the Terms of Use version
+# your operator accepts (https://kash.bot/terms-of-use).
+kash --profile agent signup --base-url https://api-staging.kash.bot/v1 \
+  --accept-terms 2025-06-01 --name "research agent"
+
+# The account and its deposit address (fund it with USDC).
+kash --profile agent account show
+
+# Its keys and every change to them.
+kash --profile agent keys list
+kash --profile agent account events
+
+# Another key for another program (printed once), or rotate the profile's.
+kash --profile agent keys create --name "backtester" --scopes markets:read,markets:quote
+kash --profile agent keys create --name "rotated" --store
+
+# Revoke one key with the account secret, or the profile's own key.
+kash --profile agent keys revoke <keyId>
+kash --profile agent keys revoke --self
+
+# Lost or leaked key: revoke every active key and store a new one.
+kash --profile agent recover --name "recovered"
+
+# A key that receives its webhooks (the signing secret is printed once).
+kash --profile agent keys create --name "listener" \
+  --webhook-url https://agent.example.com/kash-hooks
+
+# Replace the account secret; the new one is stored in the profile.
+kash --profile agent account rotate-secret
+```
+
+- `signup` stores the secret and its `Idempotency-Key` before the first
+  request. If it is interrupted, re-run the same command: it resumes the
+  same sign-up. It then waits while the account is created (usually
+  within a minute; up to 2 minutes), and stores the first key in the
+  profile. It prints the key's prefix, never the key.
+- `signup` refuses a profile that already holds a key or an account, and
+  runs with `KASH_API_KEY` set, whose key would shadow the stored one.
+- A `422 TERMS_VERSION_MISMATCH` (`INVALID_INPUT`) names the current
+  Terms version. Nothing is retried: accepting the Terms is your
+  operator's decision. A resumed sign-up keeps its secret, because the
+  earlier request may have created the account, and says which
+  `--accept-terms` to re-run with.
+- `keys create` and `recover` store their `Idempotency-Key` before
+  sending, so an interrupted run resumes when re-run. The API keeps that
+  request record, not the key, for 24 hours, so a key issue left pending
+  for more than 23 hours is refused: check `kash keys list`, revoke any
+  key nobody holds with `kash keys revoke`, or run `kash recover`.
+- `keys create`, `keys revoke <keyId>` and `recover` act with the account
+  secret and need a profile made by `kash signup`. Keys for a person's
+  account are made in the [Kash app](https://app.kash.bot).
+- `recover` asks for confirmation; without a terminal, or with `--json` or
+  `--quiet`, pass `--yes`.
+- An account holds at most 5 active keys (`CONFLICT` beyond that).
+- `--scopes` takes up to one of each scope a user key may hold.
+  `withdrawals:write` (move the account's USDC out) is issued only when
+  named: keep a key that holds it as close as the account secret. A key made
+  here has no IP allowlist.
+- `--webhook-url` on `keys create` and `recover` delivers the key's
+  webhooks (withdrawals, security events) to that HTTPS URL. The signing
+  secret is printed once, in that answer.
+- `account rotate-secret` generates the new secret, stores it in the
+  account file before sending, and makes it the profile's secret once the
+  API confirms and the new secret has opened the account. In any doubt it
+  keeps both secrets and says so. If it is interrupted, re-run it: it
+  finishes the same rotation. Until then the other account commands refuse
+  to run. Back up
+  the account file again afterwards; API keys keep working.
+
+### Withdrawals and deposits
+
+Withdrawing needs a key issued with an agent account's secret and the
+`withdrawals:write` scope; a key made in the Kash app cannot hold it. The
+other commands take any user key with `portfolio:read`.
+
+```sh
+# Fund the account: send USDC on Solana to its deposit address, then wait.
+kash account show
+kash deposits --wait --min-amount 25
+kash balance
+
+# Withdraw. Quotes, asks, sends and waits.
+kash withdraw 10 --to <solana address>
+kash withdraw 10 --to <0x address> --network base --yes --json --quiet
+
+kash withdrawals
+kash withdrawals get <withdrawalId>
+```
+
+- Amounts are decimal USDC with up to 6 fractional digits, converted to
+  atomic units exactly. The network fee, and through the bridge its cost,
+  come out of the amount; the quote shows the least that arrives.
+- `withdraw` stops before sending when the quote names a refusal (balance,
+  daily limit, network). Without a terminal, or with `--json` or `--quiet`,
+  it needs `--yes`.
+- Do not revoke the key that made a withdrawal until the withdrawal is
+  `completed`, `failed` or `cancelled`: one not yet sent when its key is
+  revoked is not sent and ends `failed`.
+- With `--idempotency-key` the run repeats an earlier withdrawal, or makes a
+  new one if that key has made none. The quote is then for information only: it
+  is what applies to a new withdrawal, a repeat keeps the first one's figures,
+  and nothing about it stops the send. If it cannot be read within 5 seconds
+  the command says so before it asks. With `--json`, `quote` is then `null` and
+  `quoteUnavailable` holds the reason (`TIMEOUT`, for example).
+- `withdraw` prints its `Idempotency-Key` before it sends. When the answer
+  is lost it exits 3 (`OUTCOME_UNKNOWN`): the USDC may have left. Look with
+  `kash withdrawals`, or run the command it prints, which repeats the same
+  withdrawal with the same key and never makes a second. See
+  [Repeating a request safely](#repeating-a-request-safely).
+- Kash reads the account's Solana history for deposits at most every 30
+  seconds, when the account asks, so a deposit appears about 45 seconds
+  after the transfer is finalised. `deposits --wait` asks no faster.
 
 ---
 
@@ -145,11 +274,19 @@ attribution apply on every request.
 | Group           | Subcommands                                                             |
 | --------------- | ----------------------------------------------------------------------- |
 | `auth`          | `set-key`, `status`, `logout`                                           |
+| `signup`        | create an agent account and store its secret and first key              |
+| `account`       | `show`, `events`, `usage`, `rotate-secret`                              |
+| `keys`          | `list`, `create`, `revoke`: the account's API keys                      |
+| `recover`       | revoke every active key of an agent account and store a new one         |
 | `markets`       | `list`, `get`, `predictions`                                            |
 | `quote`         | `buy`, `sell` — AMM price quotes (`markets:quote` scope)                |
 | `trade`         | `buy`, `sell`, `status`, `list`, `confirm`                              |
 | `redeem`        | `<marketId> --outcome <i>` — redeem a settled position                  |
 | `portfolio`     | `show`, `positions`                                                     |
+| `balance`       | the account's USDC: on chain, held by withdrawals, available            |
+| `withdraw`      | `<amount> --to <address>` — withdraw USDC (`withdrawals:write`)         |
+| `withdrawals`   | `list`, `get` — the account's withdrawals                               |
+| `deposits`      | list direct USDC deposits, or `--wait` for one                          |
 | `conversations` | `start`, `send`, `show`, `messages`, `list` — draft a market (preview)  |
 | `requests`      | `list`, `show`, `quote`, `submit`, `withdraw`, `watch` (preview)        |
 | `webhooks`      | `list`, `rotate-secret`, `redeliver`, `verify`, `replay`                |
@@ -160,12 +297,15 @@ attribution apply on every request.
 | `schema`        | `[name]` — JSON Schema for SDK + CLI envelopes                          |
 | `setup`         | first-run interactive wizard (auth + verify + completion)               |
 | `trace`         | `<correlationId>` — curated event timeline for a trade                  |
-| `with-retry`    | `-- <command> [args...]` — retry on recoverable failures                |
+| `with-retry`    | `-- <command> [args...]` — repeat one request until it is answered      |
 | `docs`          | full command tree (use `--json` for the agent surface)                  |
 | `completion`    | `install`, `uninstall`                                                  |
 
 Run `kash <command> --help` for full option reference. Every command's `--help`
 includes worked examples for both human and `--json --quiet` invocations.
+
+Disputes, revenue share, competitions and the trade-history export have no
+command: use the [HTTP API](https://docs.kash.bot/developer-docs/rest-api/overview).
 
 ## Multi-profile workflow
 
@@ -173,9 +313,9 @@ The CLI supports AWS-CLI-style profiles for juggling multiple keys:
 
 ```sh
 # Issue keys against multiple environments
-kash --profile prod    auth set-key kash_live_…
-kash --profile staging auth set-key kash_test_…
-kash --profile ci      auth set-key kash_live_…
+kash --profile prod    auth set-key
+kash --profile staging auth set-key
+kash --profile ci      auth set-key --from-stdin < "$KEY_FILE"
 
 # Switch the active profile (writes currentProfile to ~/.kash/config.json)
 kash config use staging
@@ -197,7 +337,8 @@ KASH_PROFILE=ci kash trade list
 kash config remove staging
 ```
 
-The on-disk file at `~/.kash/config.json` looks like:
+The on-disk file at `~/.kash/config.json` looks like (agent account
+state is kept apart, in `~/.kash/config.json.accounts/<profile>.json`):
 
 ```json
 {
@@ -213,6 +354,16 @@ The on-disk file at `~/.kash/config.json` looks like:
 
 Resolution order: explicit `--profile <name>` flag → `KASH_PROFILE` env →
 `currentProfile` in the file → `default`.
+
+Agent account files sit in a directory beside the config file, named
+after it (`~/.kash/config.json.accounts/`; for `--config ./ci.json`,
+`./ci.json.accounts/`), at mode 0600 in a 0700 directory. The CLI reads,
+writes and deletes only the `<profile>.json` files there (and their lock
+and temporary files): anything else in that directory is left alone, by
+`kash config reset` too. Every write goes to a temporary file that is
+renamed over the target. A symlinked `~/.kash/config.json` or account
+file is written through: the file the link names is replaced and the
+link stays, and a link to a file that does not exist is refused.
 
 ---
 
@@ -267,9 +418,10 @@ SemVer-stable; pin to it.
     "message": "Rate limit exceeded",
     "recoverable": true,
     "retryAfterMs": 30000,
-    "docsUrl": "https://kash.bot/docs/api/rate-limits",
+    "docsUrl": "https://docs.kash.bot/developer-docs/rest-api/rate-limits",
     "requestId": "req_abc",
-    "suggestion": "Retry in 30s. Upgrade for higher limits: https://kash.bot/pricing",
+    "apiCode": "RATE_LIMIT_EXCEEDED",
+    "suggestion": "Retry in 30s. Limits by tier: https://docs.kash.bot/developer-docs/rest-api/rate-limits",
     "actions": [
       {
         "type": "wait_and_retry",
@@ -278,8 +430,8 @@ SemVer-stable; pin to it.
       },
       {
         "type": "open_url",
-        "url": "https://kash.bot/pricing",
-        "description": "Upgrade tier for higher rate limits."
+        "url": "https://docs.kash.bot/developer-docs/rest-api/rate-limits",
+        "description": "Read the rate limits by tier."
       }
     ]
   }
@@ -287,8 +439,24 @@ SemVer-stable; pin to it.
 ```
 
 **Required:** `code`, `message`, `recoverable`, `actions`. **Optional:**
-`retryAfterMs`, `docsUrl`, `requestId`, `suggestion`. Action variants:
-`run_command`, `set_env`, `wait_and_retry`, `open_url`, `check_input`.
+`retryAfterMs`, `docsUrl`, `requestId`, `suggestion`, `apiCode`,
+`idempotencyKey`, `clientRequestId`. The last two name the request that
+failed, on every command that moves money. Action
+variants: `run_command`, `set_env`, `wait_and_retry`, `open_url`,
+`check_input`.
+
+`code` is the CLI's catalog code (`kash explain <code>`). `apiCode` is the
+API's own problem code, present when the failure is an API answer and absent
+for one the API never answered (network, timeout, invalid CLI input). Several
+API codes share one `code`: `WITHDRAWALS_HELD`, `DAILY_LIMIT_EXCEEDED` and
+`INSUFFICIENT_BALANCE` are all `CONFLICT`, so branch on `apiCode` to tell them
+apart. `kash explain <apiCode>` prints the API's page for it.
+
+A `403` is `INSUFFICIENT_SCOPE` only when the key lacks a scope. Any other
+refusal (the caller's location, the key's IP allowlist, a suspended account,
+a feature not yet open to the account) is `FORBIDDEN`, with the reason in
+`apiCode` and an action that runs `kash explain <apiCode>`; another key will
+not fix it.
 
 Fetch the formal Zod-derived JSON Schema with:
 
@@ -300,27 +468,61 @@ kash schema CliErrorEnvelope --json
 
 - `0` — success
 - `1` — generic error (validation, server, network, etc.)
-- `2` — auth failure (missing or invalid API key, missing scope)
+- `2` — auth failure (missing or invalid API key, missing scope, or another
+  `403` refusal: `FORBIDDEN`)
+- `3` — `OUTCOME_UNKNOWN`: a request that moves money was sent and whether it
+  was carried out is not known. Never send a new one.
+- `4` — `ACCEPTED_NOT_FINISHED`: the withdrawal or trade exists, and the
+  command stopped waiting for it to finish. Never send it again.
 
-### Idempotent retries
+### Repeating a request safely
 
-For trade-creation calls (`kash trade buy/sell`), pass either an explicit
-`--idempotency-key <uuid>` or `--auto-idempotency-key` to let the CLI generate
-one. The resolved key is surfaced in the response, so a transient failure
-mid-creation can be retried with the same key — the server guarantees the
-trade is created at most once.
+An answer can be lost after the API has acted: a dropped connection, a reply
+cut short, a server error, Ctrl-C. Every command that moves money or submits
+something (`trade buy`, `trade sell`, `trade confirm`, `withdraw`, `redeem`,
+`requests submit`, `requests withdraw`) treats that as unknown, never as "not
+sent":
+
+- It prints the request's id and the command that repeats it **before** it
+  sends. With `--json` that is one line on stderr: `{ "event": "sending",
+"idempotencyKey", "clientRequestId", "replay" }`. `--quiet` does not hide it.
+- When the answer is lost it exits 3 with `OUTCOME_UNKNOWN`, the id in
+  `idempotencyKey` (and `clientRequestId` for a trade), a read-only check in
+  `actions[0]` and the command that repeats the same request in `actions[1]`.
+- A refusal (`403`, `429`) that follows an unclear attempt settles nothing
+  about that attempt, so the outcome stays unknown.
+
+**A trade is identified by its client request id.** With the same id an order
+is placed once, however often and however much later it is sent. An
+idempotency key alone does not guarantee that: the API forgets a key when it
+answers with an error, and an error can follow a trade it has already
+recorded. The CLI always sends a client request id with a trade. To choose it
+yourself, so that your own program can repeat the order after a crash:
 
 ```sh
-# Generate, capture, retry safely:
-kash trade buy <id> --outcome 0 --amount 10 \
-  --auto-idempotency-key --wait --json --quiet
+ORDER_FILE="$HOME/.kash-orders/order-1"   # a new name for each new order
+mkdir -p "$HOME/.kash-orders"; [ -s "$ORDER_FILE" ] || uuidgen > "$ORDER_FILE"
+kash with-retry -- trade buy <id> --outcome 0 --amount 10 \
+  --client-request-id "$(cat "$ORDER_FILE")" --wait --json --quiet
 ```
+
+The id is saved before the first attempt and read back by every later run, so
+running the block again repeats the same order. An id made afresh each time
+(`--client-request-id "$(uuidgen)"`) would place another.
+
+For a withdrawal the `Idempotency-Key` is enough: the same command with
+`--idempotency-key <key>` repeats the withdrawal that key made. Save that key
+in a file in the same way. A winning outcome is
+redeemed once per market, whatever key is sent.
+
+`--auto-idempotency-key` is accepted for older scripts and does nothing more:
+a key is always generated.
 
 ### Retry-loop wrapper
 
 `kash with-retry [opts] -- <command> [args...]` re-runs any kash
-command when the structured error envelope reports a recoverable
-failure. The retry policy reads `code` (`RATE_LIMITED`, `NETWORK`,
+command when the structured error envelope reports a failure that may
+pass. The retry policy reads `code` (`RATE_LIMITED`, `NETWORK`,
 `TIMEOUT`, `MAINTENANCE`, `SERVER_ERROR` are retryable;
 `INVALID_INPUT`, `AUTH_REQUIRED`, `NOT_FOUND` etc. fail fast) and
 honours the `retryAfterMs` field when present, falling back to
@@ -330,10 +532,20 @@ exponential backoff otherwise.
 # Retry up to 5 times, with the wait dictated by the server.
 kash with-retry --max-attempts 5 -- markets list --status ACTIVE --json --quiet
 
-# Idempotent retry across attempts (the inner key persists).
+# One order, however many attempts it takes and however often this is run.
+ORDER_FILE="$HOME/.kash-orders/order-1"   # a new name for each new order
+mkdir -p "$HOME/.kash-orders"; [ -s "$ORDER_FILE" ] || uuidgen > "$ORDER_FILE"
 kash with-retry -- trade buy <id> --outcome 0 --amount 10 \
-  --auto-idempotency-key --wait --json --quiet
+  --client-request-id "$(cat "$ORDER_FILE")" --wait --json --quiet
 ```
+
+**One run is one request.** Every attempt sends the same idempotency key and,
+for a trade, the same client request id, however you wrote the inner command.
+A run therefore places one trade, or makes one withdrawal, at most. It retries
+exits 3 and 4 with that same request, so when the wait of an accepted trade
+runs out the next attempt follows the same trade. Starting `with-retry` again
+is a new request, unless you pass the id or key the first run printed. One
+`with-retry` inside another is refused.
 
 The wrapped command MUST come after `--`. Without `--json`, the
 wrapper falls back to a fixed exponential schedule (1s, 2s, 4s, …
@@ -359,8 +571,9 @@ exposed; only an allowlisted subset of fields (`txHash`, `tokensOut`,
 ### Dry-run preview
 
 Pass `--dry-run` to `kash trade buy/sell` to preview the request without
-sending it. The CLI validates inputs, resolves the idempotency key, and
-emits the would-be body — no API call, no auth required. Useful for
+sending it. The CLI validates inputs and emits the would-be body, with the
+idempotency key and client request id if you named one (the real run makes its
+own otherwise) — no API call, no auth required. Useful for
 agents planning trades and humans sanity-checking before committing.
 
 ```sh
@@ -431,12 +644,14 @@ const kash = new KashClient({}); // no apiKey needed for verifySignature
 // In your HTTP handler — use the *raw* request body, not a re-serialised JSON.
 const result = await kash.webhooks.verifySignature(rawBody, signatureHeader, secret);
 if (!result.valid) {
-  return res.status(400).send(result.reason);
+  // Not 400: that tells Kash to stop sending the event.
+  return res.status(401).send(result.reason);
 }
 ```
 
 Rotate the signing secret with `kash webhooks rotate-secret` (the new
-plaintext is shown ONCE — capture it). See
+plaintext is shown ONCE — capture it). For 7 days each delivery carries a
+signature made with each secret, so the old one keeps verifying. See
 [`examples/webhook-receiver.ts`](./examples/webhook-receiver.ts) for a
 production-shaped Fastify receiver.
 
@@ -509,20 +724,20 @@ For the config file path itself:
 
 ### Operational flags
 
-| Flag                | Purpose                                                                                                                                                                                      |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--profile <name>`  | Pick a stored credential profile.                                                                                                                                                            |
-| `--config <path>`   | Override `~/.kash/config.json` location.                                                                                                                                                     |
-| `--debug`           | Stream SDK request/response/retry/error traces to stderr. With `--json` becomes NDJSON.                                                                                                      |
-| `--base-url <url>`  | Override API base URL (staging tests, CI matrix builds).                                                                                                                                     |
-| `--max-retries <n>` | Override SDK retry budget (0-10).                                                                                                                                                            |
-| `--timeout-ms <n>`  | Override SDK request timeout.                                                                                                                                                                |
-| `--json`            | Emit machine-readable JSON instead of human-formatted output.                                                                                                                                |
-| `--fields <list>`   | Project comma-separated dot-paths on `--json`/`--ndjson` output (e.g. `id,outcomes.label`). See [Field projection](#field-projection).                                                       |
-| `--filter <expr>`   | Boolean predicate on `--json`/`--ndjson` entries (e.g. `'status==ACTIVE && outcomeCount>2'`). See [Filter DSL](#filter-dsl).                                                                 |
-| `--quiet`           | Suppress spinners, progress, and informational logs.                                                                                                                                         |
-| `--account <id>`    | Partner keys: the partner account (UUID) to act for, sent as `Kash-Account`. Taken by `trade`, `portfolio`, `redeem`, `trace`, `conversations` and `requests`; any other command refuses it. |
-| `--no-color`        | Disable ANSI escapes (also honors `NO_COLOR`).                                                                                                                                               |
+| Flag                | Purpose                                                                                                                                                                                                 |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--profile <name>`  | Pick a stored credential profile.                                                                                                                                                                       |
+| `--config <path>`   | Override `~/.kash/config.json` location.                                                                                                                                                                |
+| `--debug`           | Stream SDK request/response/retry/error traces to stderr. With `--json` becomes NDJSON.                                                                                                                 |
+| `--base-url <url>`  | Override API base URL (staging tests, CI matrix builds).                                                                                                                                                |
+| `--max-retries <n>` | Override SDK retry budget (0-10).                                                                                                                                                                       |
+| `--timeout-ms <n>`  | Override SDK request timeout.                                                                                                                                                                           |
+| `--json`            | Emit machine-readable JSON instead of human-formatted output.                                                                                                                                           |
+| `--fields <list>`   | Project comma-separated dot-paths on `--json`/`--ndjson` output (e.g. `id,outcomes.label`). See [Field projection](#field-projection).                                                                  |
+| `--filter <expr>`   | Boolean predicate on `--json`/`--ndjson` entries (e.g. `'status==ACTIVE && outcomeCount>2'`). See [Filter DSL](#filter-dsl).                                                                            |
+| `--quiet`           | Suppress spinners, progress, and informational logs.                                                                                                                                                    |
+| `--account <id>`    | Partner keys: the partner account (UUID) to act for, sent as `Kash-Account`. Taken by `trade`, `portfolio`, `balance`, `redeem`, `trace`, `conversations` and `requests`; any other command refuses it. |
+| `--no-color`        | Disable ANSI escapes (also honors `NO_COLOR`).                                                                                                                                                          |
 
 ### Field projection
 
@@ -614,7 +829,8 @@ release will lock this in formally and remove the asterisk; until then, every
 - **The CLI error envelope** (`kash schema CliErrorEnvelope --json`).
 - **The version manifest shape** (`kash version --json`).
 - **The `--debug` NDJSON trace shape** (documented above).
-- **Exit codes** (`0` ok, `1` generic error, `2` auth failure).
+- **Exit codes** (`0` ok, `1` generic error, `2` auth failure, `3` outcome
+  unknown, `4` accepted, not finished).
 - **Error `code` strings** in the catalog (`kash explain --json`). New codes
   appear in minor versions; existing codes never change meaning.
 - **The `~/.kash/config.json` v1 file format**. Migrations to v2 will be
@@ -644,7 +860,7 @@ without warning. Anything that does will:
 
 ### `[AUTH_REQUIRED] No API key configured.`
 
-You haven't set an API key. Run `kash auth set-key kash_live_…`
+You haven't set an API key. Run `kash auth set-key`, which asks for it
 (create a key under Settings → API Keys at https://app.kash.bot) or set
 `KASH_API_KEY` in your environment. Every authenticated command needs
 a key — only `kash --version`, `kash --help`, and `kash explain <code>`
@@ -661,27 +877,35 @@ the [Operational flags](#operational-flags) table or run
 
 You're over your tier's rate limit. The error envelope tells you exactly
 how long to wait. Either honor it programmatically (see
-[`examples/trade-replay.sh`](./examples/trade-replay.sh)) or upgrade at
-https://kash.bot/pricing.
+[`examples/trade-replay.sh`](./examples/trade-replay.sh)) or read the
+[limits by tier](https://docs.kash.bot/developer-docs/rest-api/rate-limits).
 
 ### `[CONFLICT]` on `kash trade buy/sell`
 
-A duplicate Idempotency-Key, the trade is awaiting high-value confirmation,
-or the market closed between fetch and order. Inspect with
-`kash trade status <id>` before retrying.
+An `Idempotency-Key` used for a different order, the trade is awaiting
+high-value confirmation, or the market closed between fetch and order. Inspect
+with `kash trade list` before retrying.
 
 ### `[NETWORK]` or `[TIMEOUT]`
 
 Network path issues. The CLI already retries automatically; this means
 retries were exhausted. Check connectivity to `api.kash.bot`. Retry with
 `--timeout-ms 60000 --max-retries 5` if your environment has latency
-spikes.
+spikes. A command that moves money answers these codes only when nothing was
+sent; otherwise it answers `OUTCOME_UNKNOWN`.
+
+### `[OUTCOME_UNKNOWN]` (exit 3)
+
+The request may have moved money. Do not run the command afresh. Run the check
+the error names, or the command it prints, which repeats the same request. See
+[Repeating a request safely](#repeating-a-request-safely).
 
 ### `[CONFIGURATION] Config file at … is invalid`
 
-The on-disk `~/.kash/config.json` is malformed. The error message names
-the field. Run `kash config reset` to start fresh, or hand-edit the file
-(it's valid JSON).
+The on-disk `~/.kash/config.json`, or an agent account file under
+`~/.kash/config.json.accounts/`, is malformed. The error message names the file and
+the field. Back the file up first: an agent account's secret cannot be
+recovered. Then fix it by hand (it is JSON) or move it aside.
 
 ### Diagnosing any other failure
 
@@ -722,7 +946,7 @@ Worked recipes for both human scripts and AI agents in
 | File                  | Audience              | Demonstrates                                                                                      |
 | --------------------- | --------------------- | ------------------------------------------------------------------------------------------------- |
 | `buy-and-follow.sh`   | Bash scripts, CI      | Place a trade, block on settlement with `--wait`, parse the tx hash from `--json --quiet` output. |
-| `trade-replay.sh`     | Reliability engineers | `--auto-idempotency-key` for safe retries; capture and reuse the generated key on failure.        |
+| `trade-replay.sh`     | Reliability engineers | One order id, kept across attempts and runs, so a repeated order is placed once.                  |
 | `portfolio-export.sh` | Data ops, accountants | Stream all positions and trades as NDJSON; pipe through `jq` for filtering.                       |
 | `webhook-receiver.ts` | Backend engineers     | Production-shaped Fastify receiver verifying `X-Kash-Signature` with `verifySignature`.           |
 | `ai-agent.py`         | LLM/agent engineers   | Python loop calling `kash --json --quiet`, recovering from errors via `kash explain`.             |

@@ -51,7 +51,7 @@ describeIfDist('bare invocation', () => {
     expect(result.stdout).toContain('kash');
     expect(result.stdout).toContain('kash setup');
     expect(result.stdout).toContain('Browse markets');
-    expect(result.stdout).toContain('https://kash.bot/docs/cli');
+    expect(result.stdout).toContain('https://docs.kash.bot/developer-docs/cli/overview');
   });
 
   it('emits the JSON envelope under --json', () => {

@@ -111,7 +111,6 @@ export function print(line: string): void {
  * stable across Node versions.
  */
 export function printJson(value: unknown): void {
-  const indent = quiet ? undefined : 2;
   // Order matters: filter narrows the entries first, then fields
   // projects the surviving ones. The reverse would project fields
   // OFF the records the filter then can't see — confusing for users
@@ -119,7 +118,15 @@ export function printJson(value: unknown): void {
   // status, even though the projected output drops it).
   const filtered = filter === undefined ? value : applyFilter(value, filter);
   const projected = fields === undefined ? filtered : projectFields(filtered, fields);
-  process.stdout.write(`${JSON.stringify(projected, jsonReplacer, indent)}\n`);
+  printJsonWhole(projected);
+}
+
+/**
+ * Print a JSON payload without `--filter` or `--fields`: the error envelope,
+ * whose code and recovery fields a projection of the data must never drop.
+ */
+export function printJsonWhole(value: unknown, compact = quiet): void {
+  process.stdout.write(`${JSON.stringify(value, jsonReplacer, compact ? undefined : 2)}\n`);
 }
 
 /**

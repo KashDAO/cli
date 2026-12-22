@@ -25,7 +25,7 @@ export const startCommand = withIdempotencyOptions(actsForAccount(new Command('s
     `
 Examples:
   $ kash conversations start
-  $ kash conversations start --auto-idempotency-key --json --quiet | jq -r '.id'
+  $ kash conversations start --json --quiet | jq -r '.id'
 `
   )
   .action(async (options: IdempotencyFlags, cmd: Command) => {
@@ -35,7 +35,7 @@ Examples:
     try {
       const { client } = await buildClient({ requireAuth: true, globals });
       result = await client.marketConversations.start({
-        ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+        idempotencyKey,
         ...accountOption(globals),
       });
     } catch (cause) {
@@ -47,14 +47,14 @@ Examples:
       printJson({
         ...conversation,
         idempotentReplay: result.idempotentReplay,
-        ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+        idempotencyKey,
       });
       return;
     }
     log.success(
       `Conversation ${conversation.id} started${result.idempotentReplay ? ' (idempotent replay)' : ''}.`
     );
-    if (idempotencyKey !== undefined) print(`  ${style.dim('Idem. key  ')} ${idempotencyKey}`);
+    print(`  ${style.dim('Idem. key  ')} ${idempotencyKey}`);
     log.info(
       `Send your idea: kash conversations send ${conversation.id} "<your market idea>" --wait`
     );

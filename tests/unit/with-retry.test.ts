@@ -75,6 +75,7 @@ describe('decideRetry', () => {
     expect(decideRetry('INVALID_INPUT', true)).toBe(false);
     expect(decideRetry('AUTH_REQUIRED', true)).toBe(false);
     expect(decideRetry('INSUFFICIENT_SCOPE', true)).toBe(false);
+    expect(decideRetry('FORBIDDEN', true)).toBe(false);
     expect(decideRetry('NOT_FOUND', true)).toBe(false);
     expect(decideRetry('CONFIGURATION', true)).toBe(false);
   });

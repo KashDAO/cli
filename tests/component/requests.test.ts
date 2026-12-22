@@ -184,7 +184,7 @@ describe('kash requests', () => {
       expect(client.marketRequests.submit).toHaveBeenCalledWith(
         REQUEST_ID,
         { expectedSponsoredAtomic: '15000000', expectedYouPayAtomic: '10000001' },
-        {}
+        { idempotencyKey: expect.any(String) }
       );
       expect(client.marketRequests.quote.mock.invocationCallOrder[0]!).toBeLessThan(
         client.marketRequests.submit.mock.invocationCallOrder[0]!
@@ -199,6 +199,7 @@ describe('kash requests', () => {
           youPayAtomic: '10000001',
           quotedAt: '2026-12-07T12:00:00.000Z',
         },
+        idempotencyKey: expect.any(String),
       });
     });
 
@@ -223,7 +224,7 @@ describe('kash requests', () => {
           expectedYouPayAtomic: '10000001',
           launch: 'kash_only',
         },
-        {}
+        { idempotencyKey: expect.any(String) }
       );
       // The launch the submit took, in words.
       expect(capture.stdout).toContain('Kash only: nothing is posted from your X account');
@@ -499,11 +500,14 @@ describe('kash requests', () => {
 
       await run(['withdraw', REQUEST_ID], ['--json']);
 
-      expect(client.marketRequests.withdraw).toHaveBeenCalledWith(REQUEST_ID, {});
+      expect(client.marketRequests.withdraw).toHaveBeenCalledWith(REQUEST_ID, {
+        idempotencyKey: expect.any(String),
+      });
       expect(parseJsonStdout(capture)).toEqual({
         id: REQUEST_ID,
         status: 'withdrawn',
         idempotentReplay: false,
+        idempotencyKey: expect.any(String),
       });
     });
 
@@ -567,6 +571,9 @@ describe('kash requests', () => {
     await run(['submit', REQUEST_ID, '--yes'], ['--json', '--account', ACCOUNT]);
 
     expect(client.marketRequests.quote).toHaveBeenCalledWith(REQUEST_ID, { account: ACCOUNT });
-    expect(client.marketRequests.submit.mock.calls[0]![2]).toEqual({ account: ACCOUNT });
+    expect(client.marketRequests.submit.mock.calls[0]![2]).toEqual({
+      account: ACCOUNT,
+      idempotencyKey: expect.any(String),
+    });
   });
 });

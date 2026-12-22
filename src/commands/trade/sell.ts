@@ -6,9 +6,9 @@ import { Command } from 'commander';
 
 import { actsForAccount, readGlobals } from '../../utils/global-options.js';
 
-import { placeTrade, type PlaceTradeOptions } from './place.js';
+import { placeTrade, withOrderOptions, type PlaceTradeOptions } from './place.js';
 
-export const sellCommand = actsForAccount(new Command('sell'))
+export const sellCommand = withOrderOptions(actsForAccount(new Command('sell')))
   .description('Sell outcome tokens back to the market.')
   .argument('<marketId>', 'market UUID')
   .requiredOption('-o, --outcome <index>', 'outcome index (0-based)')
@@ -26,12 +26,6 @@ export const sellCommand = actsForAccount(new Command('sell'))
     '--poll-interval-ms, --poll-interval <ms>',
     'wait poll interval in milliseconds (default 2000)'
   )
-  .option('--idempotency-key <key>', 'sets the Idempotency-Key HTTP header')
-  .option(
-    '--auto-idempotency-key',
-    'auto-generate an Idempotency-Key (UUID v4) and surface it in the response'
-  )
-  .option('--client-request-id <id>', 'sets the body-level clientRequestId for replay safety')
   .option(
     '--dry-run',
     'preview the request without sending — emits the would-be body and resolved headers'
@@ -39,10 +33,17 @@ export const sellCommand = actsForAccount(new Command('sell'))
   .addHelpText(
     'after',
     `
+Before the order is sent, its client request id is printed with the command
+that repeats it. With the same id an order is placed once, however often it is
+sent. If the answer is lost (exit 3), the order may have been placed: run that
+command, or look with \`kash trade list\`; running this one again would place
+another order. To choose the id yourself, make one per order and pass it with
+--client-request-id.
+
 Examples:
   $ kash trade sell 9f0b... --outcome 0 --amount 10        # target $10 USDC out
   $ kash trade sell 9f0b... --outcome 1 --amount 25 --wait
-  $ kash trade sell 9f0b... --outcome 0 --amount 5 --auto-idempotency-key --json --quiet
+  $ kash trade sell 9f0b... --outcome 0 --amount 5 --json --quiet
   $ kash trade sell 9f0b... --outcome 0 --amount 10 --dry-run --json
 
 Notes:
@@ -55,5 +56,5 @@ Notes:
   )
   .action(async (marketId: string, options: PlaceTradeOptions, cmd: Command) => {
     const globals = readGlobals(cmd);
-    await placeTrade({ marketId, side: 'sell', options, globals });
+    await placeTrade({ marketId, side: 'sell', options, globals, cmd });
   });

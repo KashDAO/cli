@@ -14,12 +14,12 @@
 
 import type { Command } from 'commander';
 
-const DOCS_BASE_URL = 'https://kash.bot/docs/cli';
+const DOCS_BASE_URL = 'https://docs.kash.bot/developer-docs/cli';
 
 /**
  * Append a one-line "More: <url>" footer to the command's `--help`
  * output. The URL is composed from `DOCS_BASE_URL` + the supplied
- * slug. Pass slug `''` to point at the CLI index page.
+ * slug. Pass slug `overview` to point at the CLI index page.
  *
  * Typical usage at the registration site:
  *
@@ -36,42 +36,43 @@ const DOCS_BASE_URL = 'https://kash.bot/docs/cli';
  * inline with the rest of the builder.
  */
 export function withDocsFooter(cmd: Command, slug: string): Command {
-  const url = slug ? `${DOCS_BASE_URL}/${slug}` : DOCS_BASE_URL;
-  cmd.addHelpText('after', `\nMore: ${url}\n`);
+  cmd.addHelpText('after', `\nMore: ${DOCS_BASE_URL}/${slug}\n`);
   return cmd;
 }
 
+/** The commands whose docs page, named after the command, is published. */
+const DOCUMENTED: ReadonlySet<string> = new Set([
+  'account',
+  'auth',
+  'completion',
+  'config',
+  'conversations',
+  'docs',
+  'explain',
+  'health',
+  'markets',
+  'portfolio',
+  'quote',
+  'redeem',
+  'requests',
+  'schema',
+  'setup',
+  'trace',
+  'trade',
+  'version',
+  'webhooks',
+  'with-retry',
+]);
+
 /**
  * Apply a docs-footer line to every top-level command registered on
- * the root program. Maps known command names to their docs slug; any
- * command whose name isn't in the map gets the CLI-index footer.
+ * the root program: its own page, or the CLI's index page.
  *
  * Call this AFTER all `program.addCommand(...)` calls so we walk the
  * fully-populated tree.
  */
 export function attachDocsFooters(program: Command): void {
-  const slugByName: Record<string, string> = {
-    account: 'account',
-    auth: 'authentication',
-    markets: 'markets',
-    quote: 'quotes',
-    trade: 'trades',
-    portfolio: 'portfolio',
-    webhooks: 'webhooks',
-    config: 'configuration',
-    health: 'health',
-    version: 'version',
-    explain: 'errors',
-    schema: 'schemas',
-    setup: 'setup',
-    trace: 'trace',
-    'with-retry': 'with-retry',
-    docs: 'introspection',
-    completion: 'completion',
-  };
-
   for (const cmd of program.commands) {
-    const slug = slugByName[cmd.name()] ?? '';
-    withDocsFooter(cmd, slug);
+    withDocsFooter(cmd, DOCUMENTED.has(cmd.name()) ? cmd.name() : 'overview');
   }
 }

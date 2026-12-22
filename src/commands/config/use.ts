@@ -8,7 +8,7 @@
  * confusing `AUTH_REQUIRED`. Now we surface the typo with a list of
  * known profile names. The "set up a fresh profile" flow opts in via
  * `--allow-new`: `kash config use newprofile --allow-new` followed by
- * `kash auth set-key --profile newprofile <key>`.
+ * `kash auth set-key --profile newprofile`.
  */
 
 import { Command } from 'commander';
@@ -81,7 +81,7 @@ Notes:
       printJson({
         ok: true,
         currentProfile: updated.currentProfile,
-        profiles: Object.keys(updated.profiles).sort(),
+        profiles: updated.profiles,
         // Surface whether this was a new-profile switch — agents can
         // pipe to `kash auth set-key --profile <p>` automatically when
         // `created` is true.
@@ -91,6 +91,6 @@ Notes:
     }
     log.success(`Active profile is now "${profile}".`);
     if (!knownProfiles.includes(profile)) {
-      log.info(`Profile is empty. Populate it with: kash auth set-key --profile ${profile} <key>`);
+      log.info(`Profile is empty. Populate it with: kash auth set-key --profile ${profile}`);
     }
   });

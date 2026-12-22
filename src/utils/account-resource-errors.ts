@@ -20,6 +20,8 @@ export function toAccountResourceCliError(
   cause: unknown,
   showCommand: string | undefined
 ): CliError {
+  // Already worded by the command that threw it.
+  if (cause instanceof CliError) return cause;
   const mapped = toCliError(cause);
   if (mapped.code === 'NOT_FOUND') {
     return new CliError(mapped.message, {

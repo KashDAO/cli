@@ -38,9 +38,7 @@ import Fastify from 'fastify';
 import { z } from 'zod';
 
 // ── Boot-time configuration validation ───────────────────────────
-// Zod at the process boundary is the project standard (see CLAUDE.md
-// "ALWAYS use Zod schemas for configuration validation"). Failing
-// here gives a clear deploy-time error.
+// Failing here gives a clear deploy-time error.
 const ConfigSchema = z.object({
   KASH_WEBHOOK_SECRET: z.string().startsWith('whsec_').min(16, 'webhook secret looks too short'),
   PORT: z
@@ -95,7 +93,8 @@ fastify.post('/webhooks/kash', async (request, reply) => {
   const signature = request.headers['x-kash-signature'];
   if (typeof signature !== 'string') {
     request.log.warn('webhook delivery missing X-Kash-Signature header');
-    return reply.code(400).send({ error: 'missing X-Kash-Signature header' });
+    // 401, not 400: a 400 tells Kash to stop sending the event.
+    return reply.code(401).send({ error: 'missing X-Kash-Signature header' });
   }
 
   // Defence-in-depth: confirm the parser landed the body as a string
@@ -104,7 +103,7 @@ fastify.post('/webhooks/kash', async (request, reply) => {
   // it could replace the raw-string body with a parsed object.
   if (typeof request.body !== 'string') {
     request.log.warn({ bodyType: typeof request.body }, 'webhook body parser returned non-string');
-    return reply.code(400).send({ error: 'webhook body must be raw JSON string' });
+    return reply.code(500).send({ error: 'webhook body must be raw JSON string' });
   }
   const rawBody = request.body;
   const result = await kash.webhooks.verifySignature(
@@ -115,7 +114,7 @@ fastify.post('/webhooks/kash', async (request, reply) => {
 
   if (!result.valid) {
     request.log.warn({ reason: result.reason }, 'webhook signature rejected');
-    return reply.code(400).send({ error: 'invalid signature', reason: result.reason });
+    return reply.code(401).send({ error: 'invalid signature', reason: result.reason });
   }
 
   // Bytes are authenticated — now we can parse safely.

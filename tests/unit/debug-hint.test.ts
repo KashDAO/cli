@@ -93,7 +93,7 @@ describe('shouldPromoteDebug', () => {
   // Validation / config / input errors don't benefit from more HTTP
   // logs — the cause is in the message. The hint should NOT fire
   // for these.
-  it.each(['INVALID_INPUT', 'CONFIGURATION', 'INSUFFICIENT_SCOPE'])(
+  it.each(['INVALID_INPUT', 'CONFIGURATION', 'INSUFFICIENT_SCOPE', 'FORBIDDEN'])(
     'returns false for %s (user fix, not log-needs-more)',
     (code) => {
       expect(shouldPromoteDebug(code)).toBe(false);

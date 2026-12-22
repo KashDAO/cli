@@ -2,24 +2,26 @@
  * `kash config export` — dump the entire multi-profile config to
  * stdout (or a file via `--out`).
  *
- * **Default redaction.** API keys are replaced with the literal string
- * `<redacted>` so the dump is safe to commit to a shared bucket or
- * paste into a support ticket. Pass `--include-secrets` to opt into
- * round-trippable export (e.g. moving a profile to a new machine).
+ * **Default redaction.** API keys and agent account secrets are replaced
+ * with the literal string `<redacted>` so the dump is safe to commit to a
+ * shared bucket or paste into a support ticket. Pass `--include-secrets` to
+ * opt into round-trippable export (e.g. moving a profile to a new machine).
+ * `--out` writes atomically at mode 0600 (`writeFileAtomic`).
  *
  * **Round-trip pairing.** Output of this command is the canonical
  * input for `kash config import`. The file format mirrors the
  * on-disk shape: `{ version: 1, currentProfile, profiles: {...} }`.
  */
 
-import { writeFile } from 'node:fs/promises';
-
 import { Command } from 'commander';
 
 import { CliError, toCliError } from '../../errors.js';
-import { readWholeFile, type CliFile, type CliConfig } from '../../utils/config-store.js';
+import { readWholeFile } from '../../utils/config-store.js';
 import { readGlobals } from '../../utils/global-options.js';
 import { log, print, printJson } from '../../utils/output.js';
+import { writeFileAtomic } from '../../utils/secure-write.js';
+
+import type { CliConfig, CliFile } from '../../utils/config-file.js';
 
 const REDACTED = '<redacted>';
 
@@ -29,9 +31,12 @@ type ExportOptions = {
 };
 
 export const exportConfigCommand = new Command('export')
-  .description('Dump the entire multi-profile config (API keys redacted by default).')
+  .description('Dump the entire multi-profile config (secrets redacted by default).')
   .option('-o, --out <path>', 'write to a file instead of stdout (mode 0600)')
-  .option('--include-secrets', 'include raw API keys in the export (round-trippable)')
+  .option(
+    '--include-secrets',
+    'include raw API keys and account secrets in the export (round-trippable)'
+  )
   .addHelpText(
     'after',
     `
@@ -41,10 +46,13 @@ Examples:
   $ kash config export --include-secrets --out kash.json  # round-trippable (DO NOT commit)
 
 Notes:
-  - Without --include-secrets, every \`apiKey\` is replaced with \`${REDACTED}\` —
-    safe to commit and share for debugging without leaking credentials.
+  - Without --include-secrets, every \`apiKey\` and \`accountSecret\` is replaced
+    with \`${REDACTED}\` — safe to commit and share for debugging without
+    leaking credentials.
+  - An agent account's secret controls the account: whoever holds an export
+    made with --include-secrets holds the account.
   - The output is the canonical input for \`kash config import\`. Imports
-    refuse to apply a profile whose apiKey is still \`${REDACTED}\`.
+    refuse a profile whose apiKey or accountSecret is still \`${REDACTED}\`.
   - Use --out to route to a file the CLI can write at mode 0600. Stdout
     inherits whatever umask the parent shell has.
 `
@@ -56,24 +64,16 @@ Notes:
         ...(globals.configPath === undefined ? {} : { configPath: globals.configPath }),
       });
 
-      // Walk every profile and redact apiKey unless the caller asked
-      // to include secrets. The other fields are configuration, not
+      // Walk every profile and redact apiKey and accountSecret unless the
+      // caller asked to include secrets. The other fields are configuration, not
       // secrets, and are kept as-is.
-      const sanitized: CliFile = {
-        ...file,
-        profiles: Object.fromEntries(
-          Object.entries(file.profiles).map(([name, profile]) => [
-            name,
-            sanitizeProfile(profile, options.includeSecrets ?? false),
-          ])
-        ),
-      };
+      const sanitized = options.includeSecrets === true ? file : redactSecrets(file);
 
       const payload = JSON.stringify(sanitized, null, 2);
 
       if (options.out) {
         try {
-          await writeFile(options.out, `${payload}\n`, { encoding: 'utf8', mode: 0o600 });
+          await writeFileAtomic(options.out, `${payload}\n`);
           if (!globals.json) {
             log.success(`Wrote ${options.out} (mode 0600).`);
             if (!options.includeSecrets) {
@@ -104,7 +104,7 @@ Notes:
         // Plain stdout. Append a header to stderr (so it doesn't
         // pollute the JSON pipe) noting the redaction policy.
         if (!options.includeSecrets) {
-          log.info(`API keys redacted. Pass --include-secrets for round-trippable export.`);
+          log.info(`Secrets redacted. Pass --include-secrets for round-trippable export.`);
         }
         print(payload);
       }
@@ -113,12 +113,30 @@ Notes:
     }
   });
 
-function sanitizeProfile(profile: CliConfig, includeSecrets: boolean): CliConfig {
-  if (includeSecrets) return profile;
-  if (profile.apiKey === undefined) return profile;
-  // Use a marker the importer can detect; real keys never collide
-  // because they all start with `kash_`.
-  return { ...profile, apiKey: REDACTED };
+/** The profile fields `config export` redacts unless `--include-secrets`. */
+export const SECRET_PROFILE_FIELDS = ['apiKey', 'accountSecret'] as const;
+
+/**
+ * Every profile with its `apiKey` and `accountSecret` replaced by the
+ * marker. The other fields are configuration, not secrets, and are kept.
+ */
+export function redactSecrets(file: CliFile): CliFile {
+  return {
+    ...file,
+    profiles: Object.fromEntries(
+      Object.entries(file.profiles).map(([name, profile]) => [name, redactProfile(profile)])
+    ),
+  };
 }
 
-export { REDACTED as REDACTED_API_KEY_MARKER };
+function redactProfile(profile: CliConfig): CliConfig {
+  // Use a marker the importer can detect: no real key (they start with
+  // `kash_`) or secret (base64url only) can be `<redacted>`.
+  const sanitized: Record<string, unknown> = { ...profile };
+  for (const field of SECRET_PROFILE_FIELDS) {
+    if (sanitized[field] !== undefined) sanitized[field] = REDACTED;
+  }
+  return sanitized as CliConfig;
+}
+
+export { REDACTED as REDACTED_SECRET_MARKER };

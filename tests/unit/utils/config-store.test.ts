@@ -10,22 +10,43 @@
  *   - cross-profile isolation (writes to "test" don't touch "default")
  */
 
-import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { dirname, join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { CliConfigurationError } from '../../../src/errors.js';
 import {
   DEFAULTS,
+  agentAccountView,
   clearConfigField,
   deleteConfig,
   deleteProfile,
+  listAgentAccounts,
   listProfiles,
   readConfig,
   setCurrentProfile,
   updateConfig,
 } from '../../../src/utils/config-store.js';
+import { cliConfigSchema } from '../../../src/utils/config-file.js';
+import { agentAccountDir, agentAccountFile } from '../../../src/utils/agent-account-store.js';
+import { seedAgentAccount } from '../../support/agent-account-writes.js';
+
+/** The raw account file of `profile`, as the CLI wrote it. */
+function readAccount(configPath: string, profile = 'default'): Record<string, unknown> {
+  return JSON.parse(readFileSync(agentAccountFile(configPath, profile), 'utf8')) as Record<
+    string,
+    unknown
+  >;
+}
 
 function makeTempConfigPath(): string {
   const dir = mkdtempSync(join(tmpdir(), 'kash-cli-test-'));
@@ -152,7 +173,7 @@ describe('config-store', () => {
       await updateConfig({ apiKey: 'kash_test_abc123def456' }, { configPath });
       expect(readFileSync(configPath, 'utf8')).toContain('kash_test');
 
-      await deleteConfig({ configPath });
+      await deleteConfig({ configPath, expect: await listAgentAccounts({ configPath }) });
       expect(() => readFileSync(configPath, 'utf8')).toThrow();
     });
   });
@@ -254,9 +275,9 @@ describe('config-store', () => {
       await updateConfig({ apiKey: 'kash_test_active_keykey' }, { configPath, profile: 'active' });
       await setCurrentProfile('active', { configPath });
 
-      await expect(deleteProfile('active', { configPath })).rejects.toBeInstanceOf(
-        CliConfigurationError
-      );
+      await expect(
+        deleteProfile('active', { configPath, expect: undefined })
+      ).rejects.toBeInstanceOf(CliConfigurationError);
     });
 
     it('deleteProfile removes a non-active profile', async () => {
@@ -265,7 +286,7 @@ describe('config-store', () => {
       await updateConfig({ apiKey: 'kash_test_bbbbbbbbbbbb' }, { configPath, profile: 'b' });
       await setCurrentProfile('a', { configPath });
 
-      await deleteProfile('b', { configPath });
+      await deleteProfile('b', { configPath, expect: undefined });
       const result = await listProfiles({ configPath });
       expect(result.profiles).toEqual(['a']);
     });
@@ -488,6 +509,210 @@ describe('config-store', () => {
       const configPath = makeTempConfigPath();
       process.env['KASH_PROFILE'] = 'has spaces';
       await expect(readConfig({ configPath })).rejects.toBeInstanceOf(CliConfigurationError);
+    });
+  });
+
+  describe('agent account fields', () => {
+    const SECRET = 'eXrdgfRnX2OzVqxbhFBQwtSPU6eVMTfNraPBXwKZKgg';
+    const SIGNUP_ID = 'e4d8ff19-bae5-474a-ba55-fb23d6653a8e';
+    const PENDING = {
+      idempotencyKey: 'f0b5c1de-8a51-4c43-9d43-2b8d0f6c1e7a',
+      termsVersion: '2025-06-01',
+    };
+
+    it('the schema refuses a signupId without a secret, and a 42-character secret', () => {
+      // Positive control: the complete shape parses.
+      expect(
+        cliConfigSchema.safeParse({ signupId: SIGNUP_ID, accountSecret: SECRET }).success
+      ).toBe(true);
+
+      const noSecret = cliConfigSchema.safeParse({ signupId: SIGNUP_ID });
+      expect(noSecret.success).toBe(false);
+      expect(noSecret.error?.issues[0]?.path).toEqual(['accountSecret']);
+
+      const short = cliConfigSchema.safeParse({
+        signupId: SIGNUP_ID,
+        accountSecret: SECRET.slice(1),
+      });
+      expect(short.success).toBe(false);
+      expect(short.error?.issues[0]?.path).toEqual(['accountSecret']);
+      // The refusal never echoes the value it refused.
+      expect(JSON.stringify(short.error?.issues)).not.toContain(SECRET.slice(1, 9));
+    });
+
+    it('the schema refuses a pending key request without its sign-up id', () => {
+      const pending = {
+        action: 'issue',
+        idempotencyKey: 'k',
+        name: 'kash-cli',
+        createdAt: '2026-12-18T10:00:00.000Z',
+      };
+      expect(
+        cliConfigSchema.safeParse({ accountSecret: SECRET, keyRequestPending: pending }).success
+      ).toBe(false);
+      expect(
+        cliConfigSchema.safeParse({
+          accountSecret: SECRET,
+          signupId: SIGNUP_ID,
+          keyRequestPending: pending,
+        }).success
+      ).toBe(true);
+      expect(
+        cliConfigSchema.safeParse({
+          accountSecret: SECRET,
+          signupId: SIGNUP_ID,
+          keyRequestPending: { ...pending, action: 'rotate' },
+        }).success
+      ).toBe(false);
+    });
+
+    it('the schema refuses signupPending without a secret, and signupId with signupPending', () => {
+      expect(cliConfigSchema.safeParse({ signupPending: PENDING }).success).toBe(false);
+      expect(
+        cliConfigSchema.safeParse({ accountSecret: SECRET, signupPending: PENDING }).success
+      ).toBe(true);
+      expect(
+        cliConfigSchema.safeParse({
+          accountSecret: SECRET,
+          signupId: SIGNUP_ID,
+          signupPending: PENDING,
+        }).success
+      ).toBe(false);
+    });
+
+    it('updateAgentAccount unsets the named fields in the same write', async () => {
+      const configPath = makeTempConfigPath();
+      await seedAgentAccount(configPath, {
+        set: { accountSecret: SECRET, signupPending: PENDING },
+      });
+
+      const result = await seedAgentAccount(configPath, {
+        set: { signupId: SIGNUP_ID },
+        unset: ['signupPending'],
+      });
+
+      expect(result.stored).toEqual({ accountSecret: SECRET, signupId: SIGNUP_ID });
+      expect(readAccount(configPath)).toEqual({
+        version: 1,
+        generation: 2,
+        accountSecret: SECRET,
+        signupId: SIGNUP_ID,
+      });
+      expect(result.account.generation).toBe(2);
+    });
+
+    it('the account fields come from the profile only, never from the environment', async () => {
+      const configPath = makeTempConfigPath();
+      process.env['KASH_ACCOUNT_SECRET'] = SECRET;
+      process.env['KASH_SIGNUP_ID'] = SIGNUP_ID;
+
+      const unset = await readConfig({ configPath });
+      expect(unset.accountSecret).toBeUndefined();
+      expect(unset.signupId).toBeUndefined();
+
+      await seedAgentAccount(configPath, { set: { accountSecret: SECRET, signupId: SIGNUP_ID } });
+      const stored = await readConfig({ configPath });
+      expect(stored.accountSecret).toBe(SECRET);
+      expect(stored.signupId).toBe(SIGNUP_ID);
+      expect(stored.signupPending).toBeUndefined();
+    });
+
+    it('agentAccountView reports the id and whether a secret is stored, never the secret', () => {
+      expect(agentAccountView({ accountFile: '/a.json' })).toEqual({
+        signupId: null,
+        secretStored: false,
+        signupPending: false,
+        file: null,
+      });
+      expect(
+        agentAccountView({ accountSecret: SECRET, signupPending: PENDING, accountFile: '/a.json' })
+      ).toEqual({
+        signupId: null,
+        secretStored: true,
+        signupPending: true,
+        file: '/a.json',
+      });
+      const view = agentAccountView({ accountSecret: SECRET, signupId: SIGNUP_ID });
+      expect(view).toEqual({
+        signupId: SIGNUP_ID,
+        secretStored: true,
+        signupPending: false,
+        file: null,
+      });
+      expect(JSON.stringify(view)).not.toContain(SECRET.slice(0, 4));
+    });
+  });
+
+  describe('atomic writes under a lock', () => {
+    const SECRET = 'eXrdgfRnX2OzVqxbhFBQwtSPU6eVMTfNraPBXwKZKgg';
+
+    it('two concurrent updateConfig calls both persist (AS-68)', async () => {
+      const configPath = makeTempConfigPath();
+
+      await Promise.all([
+        seedAgentAccount(configPath, { set: { accountSecret: SECRET } }),
+        updateConfig({ baseUrl: 'https://api-staging.kash.bot/v1' }, { configPath }),
+      ]);
+
+      const onDisk = JSON.parse(readFileSync(configPath, 'utf8')) as {
+        profiles: Record<string, Record<string, unknown>>;
+      };
+      expect(onDisk.profiles['default']).toEqual({ baseUrl: 'https://api-staging.kash.bot/v1' });
+      expect(readAccount(configPath)).toEqual({ version: 1, generation: 1, accountSecret: SECRET });
+      // The locks are released and no temp file is left behind.
+      expect(readdirSync(dirname(configPath))).toEqual(['config.json', 'config.json.accounts']);
+      expect(readdirSync(agentAccountDir(configPath))).toEqual(['default.json']);
+    });
+
+    it('a stale lock older than 30 s is taken over', async () => {
+      const configPath = makeTempConfigPath();
+      const lockPath = `${configPath}.lock`;
+      writeFileSync(lockPath, JSON.stringify({ pid: 999_999, createdAt: '2026-01-01T00:00:00Z' }));
+      const old = new Date(Date.now() - 31_000);
+      utimesSync(lockPath, old, old);
+
+      await updateConfig({ apiKey: 'kash_test_stalelocktakeover' }, { configPath });
+
+      expect((await readConfig({ configPath })).apiKey).toBe('kash_test_stalelocktakeover');
+      expect(existsSync(lockPath)).toBe(false);
+    });
+
+    describe('a live lock', () => {
+      afterEach(() => {
+        vi.useRealTimers();
+      });
+
+      it('times out with CONFIGURATION and leaves the file and the lock alone', async () => {
+        const configPath = makeTempConfigPath();
+        await updateConfig({ apiKey: 'kash_test_beforethelock' }, { configPath });
+        const lockPath = `${configPath}.lock`;
+        writeFileSync(
+          lockPath,
+          JSON.stringify({ pid: 999_999, createdAt: new Date().toISOString() })
+        );
+
+        // Fake only the clock and the retry sleep; the file system stays real.
+        vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] });
+        const outcome = updateConfig({ apiKey: 'kash_test_afterthelock' }, { configPath }).then(
+          () => 'resolved' as const,
+          (error: unknown) => error
+        );
+        let settled: unknown;
+        void outcome.then((value) => {
+          settled = value;
+        });
+        for (let i = 0; i < 400 && settled === undefined; i += 1) {
+          await vi.advanceTimersByTimeAsync(100);
+          await new Promise<void>((resolve) => setImmediate(resolve));
+        }
+
+        expect(settled).toBeInstanceOf(CliConfigurationError);
+        expect(settled).toMatchObject({ code: 'CONFIGURATION' });
+        expect((settled as Error).message).toBe(`another kash process is writing ${configPath}`);
+        vi.useRealTimers();
+        expect(existsSync(lockPath)).toBe(true);
+        expect((await readConfig({ configPath })).apiKey).toBe('kash_test_beforethelock');
+      });
     });
   });
 });

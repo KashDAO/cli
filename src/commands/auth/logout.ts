@@ -5,6 +5,8 @@
  * chain id) survives so logging back in doesn't lose unrelated
  * preferences. If `KASH_API_KEY` is set in the environment, we warn
  * the user that env vars take precedence so the "logout" is partial.
+ * An agent account's secret stays in the profile: it is the account, not
+ * a session, and the note says so.
  */
 
 import { Command } from 'commander';
@@ -48,6 +50,9 @@ Examples:
       log.info(`No API key was stored for profile "${before.profile}".`);
     } else {
       log.success(`API key cleared from profile "${before.profile}".`);
+    }
+    if (before.accountSecret !== undefined) {
+      log.info('The agent account secret stays in this profile; only the API key was removed.');
     }
     if (envWillOverride) {
       log.warn('KASH_API_KEY is still set in your environment. Unset it to fully log out.');

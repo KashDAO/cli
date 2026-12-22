@@ -6,6 +6,9 @@
 #
 # Requires: kash CLI on PATH, KASH_API_KEY set or `kash auth set-key`
 # already run, jq.
+#
+# On its own this places a new order each time it runs. To place an order
+# that a later run can repeat, see trade-replay.sh.
 
 set -euo pipefail
 
@@ -15,12 +18,18 @@ AMOUNT=${3:?USDC amount required}
 
 # Use --quiet to suppress spinners; --json gives us a parseable
 # envelope; --wait blocks until the trade reaches a terminal state.
-RESPONSE=$(kash trade buy "$MARKET_ID" \
+# with-retry repeats the same order, never a second one, when an answer
+# is lost or the wait runs out.
+RESPONSE=$(kash with-retry -- trade buy "$MARKET_ID" \
   --outcome "$OUTCOME" \
   --amount "$AMOUNT" \
   --wait \
   --json \
-  --quiet)
+  --quiet) || {
+  rc=$?
+  echo "$RESPONSE" >&2 # the error envelope: exit 3 names how to look, or repeat it
+  exit "$rc"
+}
 
 STATUS=$(jq -r '.status' <<<"$RESPONSE")
 TX_HASH=$(jq -r '.txHash // empty' <<<"$RESPONSE")

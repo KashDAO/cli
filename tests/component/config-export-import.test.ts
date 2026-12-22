@@ -7,19 +7,22 @@
  * `--no-overwrite` and `--dry-run` paths behave.
  */
 
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { configureOutput } from '../../src/utils/output.js';
+import { readAccountFile, readConfigProfile, writeProfile } from './agent-account-fixtures.js';
 import { captureStreams, parseJsonStdout, runViaProgram, wrapInProgram } from './harness.js';
 
 const { exportConfigCommand } = await import('../../src/commands/config/export.js');
 const { importConfigCommand } = await import('../../src/commands/config/import.js');
 
 const VALID_KEY = 'kash_live_aaaaaaaaaaaaaaaaaaaaaaaa';
+const SECRET = 'eXrdgfRnX2OzVqxbhFBQwtSPU6eVMTfNraPBXwKZKgg';
+const SIGNUP_ID = 'e4d8ff19-bae5-474a-ba55-fb23d6653a8e';
 
 let workDir: string;
 let configPath: string;
@@ -240,6 +243,79 @@ describe('kash config import', () => {
     // alpha was preserved (no overwrite); beta was added.
     expect(onDisk.profiles.alpha!.apiKey).toBe(existingKey);
     expect(onDisk.profiles.beta!.apiKey).toBe('kash_live_cccccccccccccccccccccccc');
+  });
+
+  it('export --include-secrets round-trips through import (AS-67)', async () => {
+    writeProfile(
+      configPath,
+      { apiKey: VALID_KEY, signupId: SIGNUP_ID, accountSecret: SECRET },
+      'agent'
+    );
+    const exportPath = join(workDir, 'export.json');
+    const exportRun = wrapInProgram(exportConfigCommand);
+    await runViaProgram(exportRun.program, exportRun.leafName, [
+      '--include-secrets',
+      '--out',
+      exportPath,
+    ]);
+    if (process.platform !== 'win32') {
+      expect(statSync(exportPath).mode & 0o777).toBe(0o600);
+    }
+
+    const newConfigPath = join(workDir, 'new-cfg.json');
+    process.env['KASH_CONFIG'] = newConfigPath;
+    const importRun = wrapInProgram(importConfigCommand);
+    await runViaProgram(importRun.program, importRun.leafName, [exportPath]);
+
+    // The key in the config file, the account in its own file.
+    expect(readConfigProfile(newConfigPath, 'agent')).toEqual({ apiKey: VALID_KEY });
+    expect(readAccountFile(newConfigPath, 'agent')).toEqual({
+      signupId: SIGNUP_ID,
+      accountSecret: SECRET,
+    });
+  });
+
+  it('import refuses a redacted accountSecret and writes nothing (AS-67)', async () => {
+    writeProfile(configPath, { signupId: SIGNUP_ID, accountSecret: SECRET }, 'agent');
+    const exportPath = join(workDir, 'redacted.json');
+    const exportRun = wrapInProgram(exportConfigCommand);
+    await runViaProgram(exportRun.program, exportRun.leafName, ['--out', exportPath]);
+    // Positive control: the export carries the marker the import must catch,
+    // and no API key marker that would refuse it for another reason.
+    const bundle = readFileSync(exportPath, 'utf8');
+    expect(bundle).toContain('"accountSecret": "<redacted>"');
+    expect(bundle).not.toContain('"apiKey"');
+
+    const newConfigPath = join(workDir, 'new-cfg.json');
+    process.env['KASH_CONFIG'] = newConfigPath;
+    const importRun = wrapInProgram(importConfigCommand);
+    await expect(
+      runViaProgram(importRun.program, importRun.leafName, [exportPath])
+    ).rejects.toMatchObject({
+      code: 'INVALID_INPUT',
+      message: 'Bundle contains a redacted account secret — cannot import.',
+    });
+    expect(existsSync(newConfigPath)).toBe(false);
+  });
+
+  it('import refuses a redacted secret in compact JSON as well', async () => {
+    const bundlePath = join(workDir, 'compact.json');
+    writeFileSync(
+      bundlePath,
+      JSON.stringify({
+        version: 1,
+        profiles: { agent: { signupId: SIGNUP_ID, accountSecret: '<redacted>' } },
+      })
+    );
+
+    const importRun = wrapInProgram(importConfigCommand);
+    await expect(
+      runViaProgram(importRun.program, importRun.leafName, [bundlePath])
+    ).rejects.toMatchObject({
+      code: 'INVALID_INPUT',
+      message: 'Bundle contains a redacted account secret — cannot import.',
+    });
+    expect(existsSync(configPath)).toBe(false);
   });
 
   it('rejects malformed JSON with INVALID_INPUT', async () => {

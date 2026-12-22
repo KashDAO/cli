@@ -15,41 +15,13 @@
  * built only when the user actually asks for a real command.
  */
 
+import { closedPipeStatusOf, endRunOnClosedPipe, setClosedPipeStatus } from './utils/closed-pipe.js';
 import { isDebugOn, shouldPromoteDebug } from './utils/debug-hint.js';
 import { CLI_VERSION } from './version.js';
 
-// ── SIGPIPE-safe stdout/stderr ──────────────────────────────────────
-//
-// `kash <cmd> | head` is a common shell pattern; without this guard,
-// when `head` closes the pipe early Node throws `EPIPE` from the next
-// `process.stdout.write`, which surfaces as exit code 1 — surprising
-// for users piping output into `head`/`less`/`column`. We treat
-// EPIPE / EIO as a clean exit (0): downstream told us to stop, we
-// stop. Any other write error still propagates so real I/O failures
-// aren't masked.
-//
-// Two listeners are needed:
-//   1. `'error'` on the streams catches EPIPE delivered as an event
-//      (async writes / future flushes).
-//   2. `'uncaughtException'` catches EPIPE thrown synchronously by a
-//      `process.stdout.write` call when the pipe is already closed —
-//      this is what `head -c 5` triggers and the stream listener
-//      doesn't see.
-for (const stream of [process.stdout, process.stderr]) {
-  stream.on('error', (err: NodeJS.ErrnoException) => {
-    if (err.code === 'EPIPE' || err.code === 'EIO') {
-      process.exit(0);
-    }
-    throw err;
-  });
-}
-process.on('uncaughtException', (err: NodeJS.ErrnoException) => {
-  if (err.code === 'EPIPE' || err.code === 'EIO') {
-    process.exit(0);
-  }
-  // Re-throw so Node's default handler logs and exits with 1.
-  throw err;
-});
+// `kash markets list | head` is a common shell pattern. What a closed pipe
+// means depends on the command: see `utils/closed-pipe.ts`.
+endRunOnClosedPipe();
 
 // ── Fast path: plain `--version` / `-V` ─────────────────────────────
 //
@@ -182,28 +154,36 @@ function isTruthyEnv(value: string | undefined): boolean {
 const { Command } = await import('commander');
 const { SDK_API_VERSION } = await import('@kashdao/sdk');
 const { authCommand } = await import('./commands/auth/index.js');
+const { balanceCommand } = await import('./commands/balance.js');
 const { configCommand } = await import('./commands/config/index.js');
+const { depositsCommand } = await import('./commands/deposits.js');
 const { conversationsCommand } = await import('./commands/conversations/index.js');
 const { buildDocsCommand } = await import('./commands/docs.js');
 const { explainCommand } = await import('./commands/explain.js');
 const { accountCommand } = await import('./commands/account/index.js');
 const { healthCommand } = await import('./commands/health.js');
+const { keysCommand } = await import('./commands/keys/index.js');
 const { marketsCommand } = await import('./commands/markets/index.js');
 const { portfolioCommand } = await import('./commands/portfolio/index.js');
 const { quoteCommand } = await import('./commands/quote/index.js');
+const { recoverCommand } = await import('./commands/recover.js');
 const { redeemCommand } = await import('./commands/redeem.js');
 const { requestsCommand } = await import('./commands/requests/index.js');
 const { schemaCommand } = await import('./commands/schema.js');
 const { setupCommand } = await import('./commands/setup.js');
+const { signupCommand } = await import('./commands/signup.js');
 const { traceCommand } = await import('./commands/trace.js');
 const { tradeCommand } = await import('./commands/trade/index.js');
 const { withRetryCommand } = await import('./commands/with-retry.js');
 const { versionCommand } = await import('./commands/version.js');
 const { webhooksCommand } = await import('./commands/webhooks/index.js');
+const { withdrawCommand } = await import('./commands/withdraw.js');
+const { withdrawalsCommand } = await import('./commands/withdrawals/index.js');
 const { createCompletionCommand, initCompletion } = await import('./completion.js');
 const { EXIT_CODES, toCliError } = await import('./errors.js');
-const { assertAccountApplies, readGlobals } = await import('./utils/global-options.js');
-const { configureOutput, log, printJson } = await import('./utils/output.js');
+const { assertAccountApplies, commandPath, readGlobals } = await import('./utils/global-options.js');
+const { DOCS_URL } = await import('./utils/intro.js');
+const { configureOutput, log, printJsonWhole } = await import('./utils/output.js');
 
 import type { CliError } from './errors.js';
 
@@ -257,7 +237,7 @@ program
   .option(
     '--account <id>',
     "partner keys: the partner account (UUID) to act for, sent as 'Kash-Account'. " +
-      'Taken by trade, portfolio, redeem, trace, conversations and requests; refused elsewhere.'
+      'Taken by trade, portfolio, balance, redeem, trace, conversations and requests; refused elsewhere.'
   )
   .hook('preAction', (thisCommand, actionCommand) => {
     const globals = readGlobals(thisCommand);
@@ -268,12 +248,14 @@ program
       filter: globals.filter,
     });
     assertAccountApplies(actionCommand, globals);
+    setClosedPipeStatus(closedPipeStatusOf(commandPath(actionCommand)));
   })
   .addHelpText(
     'after',
     `
 Common workflows:
   First-time setup          kash setup
+  Agent account, no browser kash signup --base-url <url> --accept-terms <YYYY-MM-DD>
   Switch profile            kash config use <name>
   Browse markets            kash markets list --status ACTIVE
   Place a trade and wait    kash trade buy <id> --outcome 0 --amount 10 --wait
@@ -292,9 +274,13 @@ Exit codes:
   0  success
   1  generic error (validation, server, network, …)
   2  auth failure (missing or invalid API key, missing scope)
+  3  a request that moves money was sent and its outcome is not known: check,
+     or run the command the error prints, which repeats the same request
+  4  a request that moves money was accepted, and the wait for it ended first:
+     follow it, do not send it again
 
 Run \`kash <command> --help\` for command-specific help and examples.
-Docs: https://kash.bot/docs/cli
+Docs: ${DOCS_URL}
 `
   );
 
@@ -312,12 +298,19 @@ program.exitOverride();
 
 // Register top-level command groups.
 program.addCommand(authCommand);
+program.addCommand(signupCommand);
 program.addCommand(accountCommand);
+program.addCommand(keysCommand);
+program.addCommand(recoverCommand);
 program.addCommand(marketsCommand);
 program.addCommand(quoteCommand);
 program.addCommand(tradeCommand);
 program.addCommand(redeemCommand);
 program.addCommand(portfolioCommand);
+program.addCommand(balanceCommand);
+program.addCommand(withdrawCommand);
+program.addCommand(withdrawalsCommand);
+program.addCommand(depositsCommand);
 program.addCommand(conversationsCommand);
 program.addCommand(requestsCommand);
 program.addCommand(webhooksCommand);
@@ -360,6 +353,7 @@ try {
   if (error.code === 'NOOP' && error.exitCode === EXIT_CODES.OK) {
     process.exit(0);
   }
+  setClosedPipeStatus(error.exitCode);
   emitError(error);
   process.exit(error.exitCode);
 }
@@ -377,9 +371,9 @@ try {
  * surfaced cleanly.
  */
 function emitError(error: CliError): void {
-  const json = safeReadJsonFlag();
+  const json = hasFlag('--json');
   if (json) {
-    printJson(error.toEnvelope());
+    printJsonWhole(error.toEnvelope(), hasFlag('--quiet'));
     return;
   }
   log.error(`[${error.code}] ${error.message}`);
@@ -394,6 +388,12 @@ function emitError(error: CliError): void {
   }
   if (error.requestId) {
     log.detail('Request ID', error.requestId);
+  }
+  if (error.clientRequestId) {
+    log.detail('Client request id', error.clientRequestId);
+  }
+  if (error.idempotencyKey) {
+    log.detail('Idempotency-Key', error.idempotencyKey);
   }
   // Always promote the explainer for the structured-actions catalog —
   // it's the deepest source of recovery info the CLI ships with and
@@ -415,11 +415,12 @@ function emitError(error: CliError): void {
 }
 
 /**
- * Inspect the raw argv for `--json` without re-running validation —
+ * Inspect the raw argv for a boolean flag without re-running validation —
  * used on the error path so a malformed flag value (which is what
  * triggered the error in the first place) doesn't double-throw and
- * obscure the original failure.
+ * obscure the original failure. It also sees the flags of a command
+ * wrapped by `kash with-retry`, whose output mode its errors follow.
  */
-function safeReadJsonFlag(): boolean {
-  return process.argv.slice(2).includes('--json');
+function hasFlag(flag: string): boolean {
+  return process.argv.slice(2).includes(flag);
 }

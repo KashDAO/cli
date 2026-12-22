@@ -58,6 +58,7 @@ export function shouldPromoteDebug(code: string): boolean {
     case 'INVALID_INPUT':
     case 'CONFIGURATION':
     case 'INSUFFICIENT_SCOPE':
+    case 'FORBIDDEN':
       return false;
     default:
       return true;

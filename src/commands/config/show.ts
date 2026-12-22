@@ -7,8 +7,8 @@
 
 import { Command } from 'commander';
 
-import { readConfig } from '../../utils/config-store.js';
-import { redact } from '../../utils/formatting.js';
+import { agentAccountView, readConfig } from '../../utils/config-store.js';
+import { agentAccountLines, redact } from '../../utils/formatting.js';
 import { readGlobals } from '../../utils/global-options.js';
 import { print, printJson, style } from '../../utils/output.js';
 
@@ -29,6 +29,8 @@ Examples:
       ...(globals.profile === undefined ? {} : { profile: globals.profile }),
       ...(globals.configPath === undefined ? {} : { configPath: globals.configPath }),
     });
+    // The secret never leaves this view: an id, whether one is stored, and its file.
+    const agentAccount = agentAccountView(config);
 
     if (globals.json) {
       // Shape pinned by `CliConfigEnvelopeSchema` in `cli-schemas.ts`.
@@ -40,6 +42,7 @@ Examples:
         apiKey: config.apiKey ? redact(config.apiKey) : null,
         baseUrl: config.baseUrl,
         apiVersion: config.apiVersion,
+        agentAccount,
         sources: config.sources,
       });
       return;
@@ -52,4 +55,7 @@ Examples:
     );
     print(`  ${style.dim('Base URL       ')} ${config.baseUrl} (${config.sources.baseUrl})`);
     print(`  ${style.dim('API version    ')} ${config.apiVersion} (${config.sources.apiVersion})`);
+    for (const [label, value] of agentAccountLines(agentAccount)) {
+      print(`  ${style.dim(label.padEnd(15))} ${value}`);
+    }
   });

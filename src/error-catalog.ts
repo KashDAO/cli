@@ -18,6 +18,9 @@
 
 import type { CliErrorAction } from './errors.js';
 
+/** Where the API's own error codes are documented, one page per code. */
+export const API_ERROR_DOCS_URL_BASE = 'https://docs.kash.bot/developer-docs/api-errors';
+
 export type ErrorCatalogEntry = {
   /** Stable machine-readable code. */
   readonly code: string;
@@ -76,7 +79,7 @@ export const ERROR_CATALOG: readonly ErrorCatalogEntry[] = [
     description:
       'The Kash public API requires a kash_live_… or kash_test_… key on every authenticated route. First-time users should run `kash setup` (interactive wizard). Existing users can `kash auth set-key`, set KASH_API_KEY, or pass --profile to switch to a stored profile.',
     recoverable: true,
-    docsUrl: 'https://kash.bot/docs/cli/authentication',
+    docsUrl: 'https://docs.kash.bot/developer-docs/cli/auth',
     actions: [
       {
         type: 'run_command',
@@ -106,14 +109,38 @@ export const ERROR_CATALOG: readonly ErrorCatalogEntry[] = [
     code: 'INSUFFICIENT_SCOPE',
     summary: 'The API key is valid but lacks the scope this command requires.',
     description:
-      "Authentication succeeded but the key's scope (read-only / trade / admin) doesn't cover the route. Request a key with broader scope.",
+      "Authentication succeeded but the key's scope (read-only / trade / admin) doesn't cover the route. Make a key that has the scope.",
     recoverable: true,
     docsUrl: 'https://docs.kash.bot/developer-docs/rest-api/authentication',
     actions: [
       {
         type: 'open_url',
         url: 'https://app.kash.bot',
-        description: 'Issue a key with broader scope under Settings → API Keys in the Kash app.',
+        description:
+          'Make a key that has the scope under Settings → API Keys in the Kash app. The app does not offer withdrawals:write.',
+      },
+      {
+        type: 'run_command',
+        command: 'kash keys create --name <name> --scopes <scopes>',
+        description:
+          'For an agent account: make a key that has the scope. withdrawals:write is only on keys made this way.',
+        template: true,
+      },
+    ],
+  },
+  {
+    code: 'FORBIDDEN',
+    summary: "The API refused the request for a reason other than the key's scope.",
+    description:
+      "Kash answered 403 for a reason another key will not fix: the location the request came from, the key's IP allowlist, a suspended account, or a feature not yet open to the account. The envelope's `apiCode` names the API's reason and `suggestion` says what to do. `kash explain <apiCode>` prints the API's page for that code. Retrying the same request does not help until its cause changes.",
+    recoverable: false,
+    actions: [
+      {
+        type: 'run_command',
+        command: 'kash explain <apiCode>',
+        description:
+          "Read the API's page for the refusal. Substitute <apiCode> with the envelope's `apiCode`.",
+        template: true,
       },
     ],
   },
@@ -121,14 +148,14 @@ export const ERROR_CATALOG: readonly ErrorCatalogEntry[] = [
     code: 'RATE_LIMITED',
     summary: 'You have exceeded the per-key rate limit for this tier.',
     description:
-      'Slow down or upgrade for higher limits. The error envelope carries `retryAfterMs`; honor it via `kash --max-retries` or back off in your application.',
+      'Slow down. The error envelope carries `retryAfterMs`; honor it via `kash --max-retries` or back off in your application.',
     recoverable: true,
-    docsUrl: 'https://kash.bot/docs/api/rate-limits',
+    docsUrl: 'https://docs.kash.bot/developer-docs/rest-api/rate-limits',
     actions: [
       {
         type: 'open_url',
-        url: 'https://kash.bot/pricing',
-        description: 'Upgrade tier for higher rate limits.',
+        url: 'https://docs.kash.bot/developer-docs/rest-api/rate-limits',
+        description: 'Read the limits and how they reset.',
       },
     ],
   },
@@ -138,7 +165,7 @@ export const ERROR_CATALOG: readonly ErrorCatalogEntry[] = [
     description:
       'Markets and trades are identified by UUID. Confirm the id is correct (especially after copy-paste truncation) and that the resource is visible to the active key.',
     recoverable: true,
-    docsUrl: 'https://kash.bot/docs/api/errors',
+    docsUrl: 'https://docs.kash.bot/developer-docs/rest-api/errors',
     actions: [],
   },
   {
@@ -147,7 +174,7 @@ export const ERROR_CATALOG: readonly ErrorCatalogEntry[] = [
     description:
       'Common cases: you sent a duplicate Idempotency-Key, the trade is awaiting high-value confirmation, or the market closed between fetch and trade. Inspect the resource before retrying.',
     recoverable: true,
-    docsUrl: 'https://kash.bot/docs/api/errors',
+    docsUrl: 'https://docs.kash.bot/developer-docs/rest-api/errors',
     actions: [
       {
         type: 'run_command',
@@ -163,7 +190,7 @@ export const ERROR_CATALOG: readonly ErrorCatalogEntry[] = [
     description:
       'The quote listed at least one blocker (a cover still being made, a seed below the minimum, a balance that does not cover the fee, a price that changed since the quote, a draft that needs another turn), or the API refused the submit with MARKET_REQUEST_SUBMIT_BLOCKED. Nothing was submitted and nothing was charged. The message lists each blocker; fix it, or wait for one marked retryable, then quote again.',
     recoverable: true,
-    docsUrl: 'https://kash.bot/docs/api/errors',
+    docsUrl: 'https://docs.kash.bot/developer-docs/rest-api/errors',
     actions: [
       {
         type: 'run_command',
@@ -175,16 +202,32 @@ export const ERROR_CATALOG: readonly ErrorCatalogEntry[] = [
     ],
   },
   {
-    code: 'INCOMPLETE_RESPONSE',
-    summary: "The API's answer was missing something it always carries.",
+    code: 'OUTCOME_UNKNOWN',
+    summary: 'A request that moves money was sent, and whether it was carried out is not known.',
     description:
-      'The API answered without a part it always sends, for example a market request quote that is not submittable but names no blocker. Nothing was submitted and nothing was charged. Asking again usually gets a complete answer; if it keeps happening, report it with the request id.',
+      'The answer was lost, cut short, unreadable or a server error, or a later attempt was refused after one of those. The money may have moved. Do not send a new request: look with the read-only command in `actions`, or run the second one, which repeats the same request with the same key (and, for a trade, the same client request id) and never moves the money twice. The envelope names both ids. Exit status 3.',
+    recoverable: false,
+    actions: [],
+  },
+  {
+    code: 'ACCEPTED_NOT_FINISHED',
+    summary: 'A request that moves money was accepted, and the wait for it ended before it did.',
+    description:
+      'The withdrawal or trade exists and goes on without this command. Do not send it again: follow it with the command in `actions`. Exit status 4.',
+    recoverable: false,
+    actions: [],
+  },
+  {
+    code: 'INCOMPLETE_RESPONSE',
+    summary: "The API's answer could not be read, or was missing something it always carries.",
+    description:
+      'The API answered with a body that was cut short or not in the expected shape, or without a part it always sends, for example a market request quote that is not submittable but names no blocker. Asking again usually gets a complete answer; if it keeps happening, report it with the request id.',
     recoverable: true,
     actions: [
       {
         type: 'wait_and_retry',
         delayMs: 5_000,
-        description: 'Wait 5s, then quote again.',
+        description: 'Wait 5s, then ask again.',
       },
     ],
   },
@@ -194,7 +237,7 @@ export const ERROR_CATALOG: readonly ErrorCatalogEntry[] = [
     description:
       'Check the field names and types against `kash <command> --help` or `kash schema <command>`. USDC amounts are decimal strings with up to 6 fractional digits.',
     recoverable: true,
-    docsUrl: 'https://kash.bot/docs/cli/commands',
+    docsUrl: 'https://docs.kash.bot/developer-docs/cli/overview',
     actions: [
       {
         type: 'run_command',
@@ -233,7 +276,7 @@ export const ERROR_CATALOG: readonly ErrorCatalogEntry[] = [
     description:
       'Either the server is slow or the network path is degraded. Retry, or pass --timeout-ms to raise the cap. Repeated timeouts are worth investigating against the status page.',
     recoverable: true,
-    docsUrl: 'https://kash.bot/docs/cli/troubleshooting',
+    docsUrl: 'https://docs.kash.bot/developer-docs/cli/overview',
     actions: [
       {
         type: 'run_command',
@@ -246,27 +289,27 @@ export const ERROR_CATALOG: readonly ErrorCatalogEntry[] = [
   },
   {
     code: 'NETWORK',
-    summary: 'A transport-layer failure (DNS, TLS, connection refused) before any HTTP response.',
+    summary: 'A transport-layer failure (DNS, TLS, a dropped connection): no answer came back.',
     description:
-      'The SDK never received a response. Check connectivity to api.kash.bot. The CLI retries network errors automatically; this means retries were exhausted.',
+      'No usable response was received. A request that writes may still have been carried out if the connection dropped after it was sent. Check connectivity to api.kash.bot. The CLI retries network errors automatically; this means retries were exhausted.',
     recoverable: true,
-    docsUrl: 'https://kash.bot/docs/cli/troubleshooting',
+    docsUrl: 'https://docs.kash.bot/developer-docs/cli/overview',
     actions: [],
   },
   {
     code: 'ABORTED',
     summary: 'The request was cancelled by the caller before it completed.',
     description:
-      'An AbortSignal you passed (or the spinner you cancelled) fired while the request was in flight. The server may or may not have processed the request — if it did, the side effect already landed. Idempotent requests can be safely retried with the same Idempotency-Key.',
+      'An AbortSignal you passed (or the spinner you cancelled) fired while the request was in flight. The server may or may not have processed the request — if it did, the side effect already landed. Repeat a write only with the same Idempotency-Key, and a trade only with the same client request id.',
     recoverable: false,
-    docsUrl: 'https://kash.bot/docs/cli/troubleshooting',
+    docsUrl: 'https://docs.kash.bot/developer-docs/cli/overview',
     actions: [],
   },
   {
     code: 'SERVER_ERROR',
     summary: 'The API returned a 5xx response after retries.',
     description:
-      'The request is safe to retry. If the issue persists, file a bug at https://github.com/KashDAO/cli/issues with the requestId on the error envelope.',
+      'A request that only reads can be tried again. A write may have been carried out before the error, so check first, or repeat it with the same Idempotency-Key (a trade: the same client request id). If the issue persists, file a bug at https://github.com/KashDAO/cli/issues with the requestId on the error envelope.',
     recoverable: true,
     docsUrl: 'https://docs.kash.bot/developer-docs/api-errors/DEPENDENCY_UNAVAILABLE',
     actions: [
@@ -283,7 +326,7 @@ export const ERROR_CATALOG: readonly ErrorCatalogEntry[] = [
     description:
       "The on-disk ~/.kash/config.json failed to parse, an env var (KASH_API_VERSION) doesn't match its expected shape, or a per-invocation flag (--max-retries, --timeout-ms, --base-url) was rejected by the SDK. Run `kash config show` to inspect what loaded.",
     recoverable: true,
-    docsUrl: 'https://kash.bot/docs/cli/configuration',
+    docsUrl: 'https://docs.kash.bot/developer-docs/cli/config',
     actions: [
       {
         type: 'run_command',
@@ -299,7 +342,7 @@ export const ERROR_CATALOG: readonly ErrorCatalogEntry[] = [
     description:
       "Commander's help/version paths don't represent a failure — it printed `--help` or `--version` output and signalled the CLI to exit cleanly. This code surfaces in JSON-output contexts so consumers know the run completed without doing real work; the human path exits 0 with no error envelope.",
     recoverable: true,
-    docsUrl: 'https://kash.bot/docs/cli/exit-codes',
+    docsUrl: 'https://docs.kash.bot/developer-docs/cli/overview',
     actions: [],
   },
 ];

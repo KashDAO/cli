@@ -61,18 +61,23 @@ describeIfDist('help output (golden)', () => {
     // Top-level groups (one anchor each — drift in any of these is a
     // breaking change for tab-completion + agent surfaces).
     for (const cmd of [
+      'account',
       'auth',
+      'balance',
       'config',
       'conversations',
       'docs',
       'explain',
       'health',
+      'keys',
       'markets',
       'portfolio',
       'quote',
+      'recover',
       'requests',
       'schema',
       'setup',
+      'signup',
       'trace',
       'trade',
       'version',
@@ -139,6 +144,42 @@ describeIfDist('help output (golden)', () => {
         expect(result.stdout).toMatch(new RegExp(`(?:^|\\s)${sub}\\s`, 'm'));
       }
     }
+  });
+
+  it('`kash keys --help` and `kash account --help` expose their subcommands', () => {
+    const groups: ReadonlyArray<readonly [string, readonly string[]]> = [
+      ['keys', ['list', 'create', 'revoke']],
+      ['account', ['show', 'events', 'usage']],
+    ];
+    for (const [group, subs] of groups) {
+      const result = runKash([group, '--help']);
+      expect(result.status).toBe(0);
+      for (const sub of subs) {
+        expect(result.stdout).toMatch(new RegExp(`(?:^|\\s)${sub}\\s`, 'm'));
+      }
+    }
+  });
+
+  it('`kash signup --help` documents --accept-terms and both API hosts, and no secret flag', () => {
+    const result = runKash(['signup', '--help']);
+    expect(result.status).toBe(0);
+    for (const text of [
+      '--accept-terms',
+      '--name',
+      '--key-name',
+      '--scopes',
+      'https://api-staging.kash.bot/v1',
+      'https://api.kash.bot/v1',
+    ]) {
+      expect(result.stdout).toContain(text);
+    }
+    expect(result.stdout).not.toMatch(/--[a-z-]*secret/);
+  });
+
+  it('`kash recover --help` documents --yes', () => {
+    const result = runKash(['recover', '--help']);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain('--yes');
   });
 
   it('`kash requests submit --help` documents --yes, --launch and the idempotency flags', () => {

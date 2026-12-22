@@ -20,6 +20,7 @@ vi.mock('../../src/utils/client.js', () => ({
 }));
 
 const { buildClient } = await import('../../src/utils/client.js');
+const { balanceCommand } = await import('../../src/commands/balance.js');
 const { conversationsCommand } = await import('../../src/commands/conversations/index.js');
 const { marketsCommand } = await import('../../src/commands/markets/index.js');
 const { portfolioCommand } = await import('../../src/commands/portfolio/index.js');
@@ -74,6 +75,12 @@ function prime(client: Client): void {
   client.trades.waitForCompletion.mockResolvedValue(trade);
   client.portfolio.get.mockResolvedValue({});
   client.portfolio.positions.mockResolvedValue([]);
+  client.balance.get.mockResolvedValue({
+    usdcAtomic: '0',
+    pendingWithdrawalsAtomic: '0',
+    availableAtomic: '0',
+    observedAt: AT,
+  });
   client.redemptions.create.mockResolvedValue({ id: ID });
   client.traces.get.mockResolvedValue({ events: [] });
   client.marketConversations.start.mockResolvedValue({
@@ -150,6 +157,7 @@ const CASES: readonly Case[] = [
     argv: ['positions'],
     calls: (c) => [c.portfolio.positions],
   },
+  { name: 'balance', group: balanceCommand, argv: [], calls: (c) => [c.balance.get] },
   {
     name: 'redeem',
     group: redeemCommand,
@@ -231,7 +239,7 @@ function scopedCommandNames(): string[] {
   for (const group of [tradeCommand, portfolioCommand, conversationsCommand, requestsCommand]) {
     for (const leaf of group.commands) names.push(`${group.name()} ${leaf.name()}`);
   }
-  names.push(redeemCommand.name(), traceCommand.name());
+  names.push(balanceCommand.name(), redeemCommand.name(), traceCommand.name());
   return names;
 }
 

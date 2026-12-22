@@ -7,44 +7,40 @@
  * `client.redemptions.create`. The
  * request is accepted synchronously and the payout executes afterwards.
  *
- * Idempotency and `--dry-run` follow `kash trade buy|sell`: an explicit
- * `--idempotency-key` wins, `--auto-idempotency-key` generates a UUID v4,
- * and the resolved key is printed so a retry can reuse it. With neither
- * flag the SDK keys the request itself.
+ * The key, and what is said when the answer is lost, come from
+ * `utils/money-request.ts`. The API keeps one redemption per position, so
+ * asking again never pays twice, whatever the key.
  *
  * Requires the `trades:write` scope.
  */
 
 import { Command } from 'commander';
 
-import { toCliError } from '../errors.js';
 import { buildClient } from '../utils/client.js';
 import { formatWad } from '../utils/formatting.js';
 import { accountOption, actsForAccount, readGlobals } from '../utils/global-options.js';
-import { resolveIdempotencyKey } from '../utils/idempotency.js';
+import {
+  previewIdempotencyKey,
+  withIdempotencyOptions,
+  type IdempotencyFlags,
+} from '../utils/idempotency.js';
+import { prepareMoneyRequest } from '../utils/money-request.js';
 import { log, print, printJson, style } from '../utils/output.js';
 import { parseOutcomeIndex } from '../utils/trade-input.js';
 
-type RedeemOptions = {
+type RedeemOptions = IdempotencyFlags & {
   outcome?: string;
-  idempotencyKey?: string;
-  autoIdempotencyKey?: boolean;
   dryRun?: boolean;
 };
 
 const ENDPOINT = { method: 'POST' as const, path: '/v1/redemptions' as const };
 
-export const redeemCommand = actsForAccount(new Command('redeem'))
+export const redeemCommand = withIdempotencyOptions(actsForAccount(new Command('redeem')))
   .description(
     "Redeem a settled position: a resolved market's winning outcome, or a cancelled market's refund."
   )
   .argument('<marketId>', 'market UUID')
   .requiredOption('-o, --outcome <index>', 'outcome index to redeem (0-based)')
-  .option('--idempotency-key <key>', 'sets the Idempotency-Key HTTP header')
-  .option(
-    '--auto-idempotency-key',
-    'auto-generate an Idempotency-Key (UUID v4) and surface it in the response'
-  )
   .option(
     '--dry-run',
     'preview the request without sending — emits the would-be body and resolved headers'
@@ -52,14 +48,14 @@ export const redeemCommand = actsForAccount(new Command('redeem'))
   .addHelpText(
     'after',
     `
-Redeeming again for a position that already has a request returns that request
-(idempotent: true). POSITION_NOT_CLAIMABLE means the position cannot be
+Redeeming again for a position that already has a request returns that request:
+the same id. POSITION_NOT_CLAIMABLE means the position cannot be
 redeemed (unresolved market, losing outcome, already redeemed) OR a previous
 redemption for it failed and must be cleared by support; the message says which.
 
 Examples:
   $ kash redeem 9f0b... --outcome 0
-  $ kash redeem 9f0b... --outcome 1 --auto-idempotency-key --json --quiet
+  $ kash redeem 9f0b... --outcome 1 --json --quiet
   $ kash redeem 9f0b... --outcome 0 --dry-run --json
 `
   )
@@ -67,14 +63,13 @@ Examples:
     const globals = readGlobals(cmd);
     const outcomeIndex = parseOutcomeIndex(options.outcome);
 
-    const idempotencyKey = resolveIdempotencyKey(options);
-
-    // --dry-run validates and resolves the key, then stops before building
+    // --dry-run validates and resolves the key the flags name, then stops before building
     // a client, so a preview works against an unconfigured profile.
     if (options.dryRun === true) {
+      const idempotencyKey = previewIdempotencyKey(options);
       const envelope = {
         wouldSend: { marketId, outcomeIndex },
-        idempotencyKey: idempotencyKey ?? null,
+        idempotencyKey,
         endpoint: ENDPOINT,
       };
       if (globals.json) {
@@ -86,28 +81,33 @@ Examples:
       print(`  ${style.dim('Endpoint   ')} ${ENDPOINT.method} ${ENDPOINT.path}`);
       print(`  ${style.dim('Market     ')} ${marketId}`);
       print(`  ${style.dim('Outcome    ')} ${String(outcomeIndex)}`);
-      print(`  ${style.dim('Idem. key  ')} ${describeKey(idempotencyKey)}`);
+      print(`  ${style.dim('Idem. key  ')} ${idempotencyKey ?? '(made when it is sent)'}`);
       print('');
       print(style.dim('Re-run without --dry-run to submit.'));
       return;
     }
 
+    const request = prepareMoneyRequest(cmd, {
+      subject: 'the redemption',
+      done: 'requested',
+      check: 'kash portfolio positions',
+      flags: options,
+    });
+    const { idempotencyKey } = request;
+    const { client } = await buildClient({ requireAuth: true, globals });
     let redemption;
+    await request.announce(globals);
     try {
-      const { client } = await buildClient({ requireAuth: true, globals });
       redemption = await client.redemptions.create(
         { marketId, outcomeIndex },
-        {
-          ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
-          ...accountOption(globals),
-        }
+        { idempotencyKey, ...accountOption(globals) }
       );
     } catch (cause) {
-      throw toCliError(cause);
+      throw request.failed(cause);
     }
 
     if (globals.json) {
-      printJson(idempotencyKey === undefined ? redemption : { ...redemption, idempotencyKey });
+      printJson({ ...redemption, idempotencyKey });
       return;
     }
 
@@ -119,9 +119,5 @@ Examples:
     print(`  ${style.dim('Kind       ')} ${redemption.kind}`);
     print(`  ${style.dim('Shares     ')} ${formatWad(redemption.sharesWad)}`);
     print(`  ${style.dim('Status     ')} ${redemption.status}`);
-    print(`  ${style.dim('Idem. key  ')} ${describeKey(idempotencyKey)}`);
+    print(`  ${style.dim('Idem. key  ')} ${idempotencyKey}`);
   });
-
-function describeKey(key: string | undefined): string {
-  return key ?? '(generated by the SDK; pass --idempotency-key to set one you can reuse)';
-}

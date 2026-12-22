@@ -125,10 +125,14 @@ describe('kash conversations', () => {
     expect(client.marketConversations.sendMessage).toHaveBeenCalledWith(
       CONVERSATION_ID,
       { content: 'Yes, create it', declaredAction: 'create_market', timezone: 'America/Edmonton' },
-      {}
+      { idempotencyKey: expect.any(String) }
     );
     expect(client.marketConversations.waitForReply).not.toHaveBeenCalled();
-    expect(parseJsonStdout(capture)).toEqual({ ...message, idempotentReplay: false });
+    expect(parseJsonStdout(capture)).toEqual({
+      ...message,
+      idempotentReplay: false,
+      idempotencyKey: expect.any(String),
+    });
   });
 
   it('send --wait waits on the sent message and prints only the reply', async () => {
@@ -172,7 +176,12 @@ describe('kash conversations', () => {
 
     await run(['send', CONVERSATION_ID, 'hello', '--wait'], ['--json']);
 
-    expect(parseJsonStdout(capture)).toEqual({ ...message, idempotentReplay: false, reply });
+    expect(parseJsonStdout(capture)).toEqual({
+      ...message,
+      idempotentReplay: false,
+      idempotencyKey: expect.any(String),
+      reply,
+    });
   });
 
   it('send --wait that times out says the message was sent and how to resume', async () => {

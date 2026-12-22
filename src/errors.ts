@@ -8,7 +8,14 @@
  * Exit code convention:
  *   0  — success
  *   1  — generic error (validation, server, network, etc.)
- *   2  — auth failure (missing/invalid API key, missing scope)
+ *   2  — auth failure (missing/invalid API key, missing scope, or any
+ *        other 403 refusal: `FORBIDDEN`)
+ *   3  — a request that moves money was sent and its outcome is not known
+ *   4  — a request that moves money was accepted, and the wait for it ended
+ *        before it did
+ *
+ * 3 and 4 are not failures to retry: re-running the command as it stands
+ * could move the money twice (see `utils/money-request.ts`).
  *
  * Mapping a `KashRateLimitError` to exit 1 is deliberate: a rate-limit
  * is recoverable, but the CLI should still fail loudly so scripts
@@ -46,13 +53,21 @@ import {
   KashValidationError,
 } from '@kashdao/sdk';
 
-import { lookupErrorCodeWithFallback } from './error-catalog.js';
+import { API_ERROR_DOCS_URL_BASE, lookupErrorCodeWithFallback } from './error-catalog.js';
+
+/** The API's codes for an id that was used before, for something else. */
+const ID_CONFLICTS: ReadonlySet<string> = new Set([
+  'CLIENT_REQUEST_ID_CONFLICT',
+  'IDEMPOTENCY_KEY_CONFLICT',
+]);
 
 /** Exit codes used by the CLI. */
 export const EXIT_CODES = {
   OK: 0,
   GENERIC: 1,
   AUTH: 2,
+  OUTCOME_UNKNOWN: 3,
+  ACCEPTED_NOT_FINISHED: 4,
 } as const;
 
 export type ExitCode = (typeof EXIT_CODES)[keyof typeof EXIT_CODES];
@@ -99,6 +114,15 @@ export type CliErrorOptions = {
   readonly exitCode?: ExitCode;
   readonly requestId?: string | undefined;
   /**
+   * The API's own problem `code` (e.g. `WITHDRAWALS_HELD`). Omit it to take
+   * the one `cause` carries ({@link apiCodeOf}).
+   */
+  readonly apiCode?: string | undefined;
+  /** The key the failed write was sent with. Omit it to take the one `cause` carries. */
+  readonly idempotencyKey?: string | undefined;
+  /** The `clientRequestId` the failed trade was sent with. Omit it to take the one `cause` carries. */
+  readonly clientRequestId?: string | undefined;
+  /**
    * Override the catalog's `recoverable`. If omitted the catalog's
    * value is used; if the code isn't in the catalog, defaults to
    * `false` via the UNEXPECTED fallback.
@@ -129,6 +153,17 @@ export class CliError extends Error {
   readonly suggestion: string | undefined;
   readonly exitCode: ExitCode;
   readonly requestId: string | undefined;
+  /**
+   * The API's own problem `code` when the failure is an API answer, so an
+   * agent can tell `WITHDRAWALS_HELD` from `DAILY_LIMIT_EXCEEDED` where both
+   * map to `CONFLICT`. `undefined` for a failure the API did not answer
+   * (transport, SDK or CLI input).
+   */
+  readonly apiCode: string | undefined;
+  /** The key a failed write was sent with: repeating it with this key is the same request. */
+  readonly idempotencyKey: string | undefined;
+  /** The `clientRequestId` a failed trade was sent with: with this id it is placed once. */
+  readonly clientRequestId: string | undefined;
   /** True iff a sensible retry/recovery path exists. */
   readonly recoverable: boolean;
   /** Suggested delay before retrying (rate limit, server error). */
@@ -147,6 +182,10 @@ export class CliError extends Error {
     this.suggestion = options.suggestion;
     this.exitCode = options.exitCode ?? EXIT_CODES.GENERIC;
     this.requestId = options.requestId;
+    this.apiCode = options.apiCode ?? apiCodeOf(options.cause);
+    const sent = options.cause instanceof KashError ? options.cause : undefined;
+    this.idempotencyKey = options.idempotencyKey ?? sent?.idempotencyKey;
+    this.clientRequestId = options.clientRequestId ?? sent?.clientRequestId;
     this.recoverable = options.recoverable ?? catalogEntry.recoverable;
     this.retryAfterMs = options.retryAfterMs;
     this.docsUrl = options.docsUrl ?? catalogEntry.docsUrl;
@@ -162,6 +201,25 @@ export class CliError extends Error {
     }
     this.cause = options.cause;
     Error.captureStackTrace?.(this, this.constructor);
+  }
+
+  /** This error with some of its fields replaced. */
+  with(changes: Partial<CliErrorOptions>): CliError {
+    return new CliError(this.message, {
+      code: this.code,
+      suggestion: this.suggestion,
+      exitCode: this.exitCode,
+      requestId: this.requestId,
+      apiCode: this.apiCode,
+      idempotencyKey: this.idempotencyKey,
+      clientRequestId: this.clientRequestId,
+      recoverable: this.recoverable,
+      retryAfterMs: this.retryAfterMs,
+      docsUrl: this.docsUrl,
+      actionsOverride: this.actions,
+      cause: this.cause,
+      ...changes,
+    });
   }
 
   /**
@@ -180,6 +238,9 @@ export class CliError extends Error {
         ...(this.retryAfterMs === undefined ? {} : { retryAfterMs: this.retryAfterMs }),
         ...(this.docsUrl === undefined ? {} : { docsUrl: this.docsUrl }),
         ...(this.requestId === undefined ? {} : { requestId: this.requestId }),
+        ...(this.apiCode === undefined ? {} : { apiCode: this.apiCode }),
+        ...(this.idempotencyKey === undefined ? {} : { idempotencyKey: this.idempotencyKey }),
+        ...(this.clientRequestId === undefined ? {} : { clientRequestId: this.clientRequestId }),
         actions: this.actions,
       },
     };
@@ -218,6 +279,24 @@ export class CliConfigurationError extends CliError {
 }
 
 /**
+ * The API's problem `code` carried by `cause`: the `code` of a `KashError`
+ * made from an HTTP response (`statusCode` set), or the `apiCode` of a
+ * `CliError` that wraps one. `undefined` for the SDK's own codes (`SDK_*`,
+ * which a response can also carry: a body that is not JSON, say) and for
+ * anything else.
+ */
+export function apiCodeOf(cause: unknown): string | undefined {
+  if (cause instanceof CliError) return cause.apiCode;
+  if (!(cause instanceof KashError) || cause.statusCode === undefined) return undefined;
+  return cause.code.startsWith('SDK_') ? undefined : cause.code;
+}
+
+/** The message of a caught value, for a line that reports it: an `Error`'s message, anything else as text. */
+export function causeMessage(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause);
+}
+
+/**
  * Translate any `unknown` error coming out of the SDK or the CLI
  * itself into a `CliError`. Pass-through for existing `CliError`
  * instances so callers can re-throw without re-wrapping.
@@ -237,6 +316,18 @@ export function toCliError(err: unknown): CliError {
   // come through — they're not errors and exit cleanly.
   const commander = mapCommanderError(err);
   if (commander) return commander;
+  if (KashError.isKashError(err)) {
+    if (err.outcomeUnknown) return unansweredWriteError(err);
+    if (err.statusCode !== undefined && err.statusCode >= 200 && err.statusCode < 300) {
+      return new CliError(err.message, {
+        code: 'INCOMPLETE_RESPONSE',
+        suggestion:
+          'The API answered, and this version of the CLI could not read the answer. Try again, and check for a newer version with `kash version`.',
+        requestId: err.requestId,
+        cause: err,
+      });
+    }
+  }
   if (err instanceof KashAuthenticationError) {
     return new CliError(err.message, {
       code: 'AUTH_REQUIRED',
@@ -248,22 +339,15 @@ export function toCliError(err: unknown): CliError {
     });
   }
   if (err instanceof KashAuthorizationError) {
-    return new CliError(err.message, {
-      code: 'INSUFFICIENT_SCOPE',
-      exitCode: EXIT_CODES.AUTH,
-      suggestion:
-        'The API key is valid but is missing the scope this command needs. Issue a key with broader scope under Settings → API Keys at https://app.kash.bot.',
-      ...(err.requestId === undefined ? {} : { requestId: err.requestId }),
-      cause: err,
-    });
+    return forbiddenError(err);
   }
   if (err instanceof KashRateLimitError) {
     const retrySec = err.retryAfterSeconds;
     const retryAfterMs = retrySec === undefined ? undefined : retrySec * 1000;
     const suggestion =
       retrySec !== undefined
-        ? `Retry in ${String(retrySec)}s. Upgrade for higher limits: https://kash.bot/pricing`
-        : 'Slow down request rate. Upgrade for higher limits: https://kash.bot/pricing';
+        ? `Retry in ${String(retrySec)}s, and slow down if it keeps happening.`
+        : 'Slow down, then try again.';
     return new CliError(err.message, {
       code: 'RATE_LIMITED',
       suggestion,
@@ -294,8 +378,9 @@ export function toCliError(err: unknown): CliError {
   if (err instanceof KashConflictError) {
     return new CliError(err.message, {
       code: 'CONFLICT',
-      suggestion:
-        'A conflicting request is already in flight or the resource state changed underneath you. Inspect the trade with `kash trade status <id>` before retrying.',
+      suggestion: ID_CONFLICTS.has(err.code)
+        ? 'This id already names another order or request, with different details. To repeat that one, run its command exactly as it was. For a new one, use a new id.'
+        : 'A conflicting request is already in flight or the resource state changed underneath you. Inspect the trade with `kash trade status <id>` before retrying.',
       ...(err.requestId === undefined ? {} : { requestId: err.requestId }),
       cause: err,
     });
@@ -335,7 +420,7 @@ export function toCliError(err: unknown): CliError {
     return new CliError(err.message, {
       code: 'TIMEOUT',
       suggestion:
-        'The request exceeded the configured timeout. Retry, or pass --timeout-ms to raise the cap.',
+        'No answer came within the configured timeout. Try again, or pass --timeout-ms to raise the cap.',
       ...(err.requestId === undefined ? {} : { requestId: err.requestId }),
       cause: err,
     });
@@ -358,7 +443,7 @@ export function toCliError(err: unknown): CliError {
         'staging (`https://api-staging.kash.bot/v1`). ' +
         'For a custom host, pass `--base-url <url>` or set `KASH_BASE_URL`. ' +
         'Check your network/DNS and retry.'
-      : 'The request did not reach the API. Check network connectivity and retry.';
+      : 'No answer came from the API. Check network connectivity and try again.';
     return new CliError(err.message, {
       code: 'NETWORK',
       suggestion,
@@ -369,8 +454,7 @@ export function toCliError(err: unknown): CliError {
   if (err instanceof KashAbortedError) {
     return new CliError(err.message, {
       code: 'ABORTED',
-      suggestion:
-        'The request was cancelled before it completed. If the command is idempotent, you can safely retry with the same Idempotency-Key.',
+      suggestion: 'The request was cancelled before it completed.',
       ...(err.requestId === undefined ? {} : { requestId: err.requestId }),
       cause: err,
     });
@@ -379,7 +463,7 @@ export function toCliError(err: unknown): CliError {
     return new CliError(err.message, {
       code: 'SERVER_ERROR',
       suggestion:
-        'The API returned a 5xx after retries. The request is safe to retry; if the failure persists, file a bug at https://github.com/KashDAO/cli/issues with the requestId.',
+        'The API returned a 5xx after retries. Try again shortly; if the failure persists, file a bug at https://github.com/KashDAO/cli/issues with the requestId.',
       ...(err.requestId === undefined ? {} : { requestId: err.requestId }),
       cause: err,
     });
@@ -425,6 +509,124 @@ export function toCliError(err: unknown): CliError {
     return new CliError(err.message, { code: 'UNEXPECTED', cause: err });
   }
   return new CliError(String(err), { code: 'UNEXPECTED', cause: err });
+}
+
+/**
+ * A write that got no usable answer and may have been carried out. It keeps
+ * the code of what went wrong, and never says that nothing was sent or that a
+ * plain re-run is safe. The commands that move money say more
+ * (`utils/money-request.ts`).
+ */
+function unansweredWriteError(err: KashError): CliError {
+  const code =
+    err instanceof KashTimeoutError
+      ? 'TIMEOUT'
+      : err instanceof KashAbortedError
+        ? 'ABORTED'
+        : err instanceof KashNetworkError
+          ? 'NETWORK'
+          : err instanceof KashServerError || err instanceof KashMaintenanceError
+            ? 'SERVER_ERROR'
+            : 'INCOMPLETE_RESPONSE';
+  const wait = err.retryAfterSeconds;
+  return new CliError(err.message, {
+    code,
+    suggestion:
+      'The request may have been carried out. Check before you send it again; where the command takes --idempotency-key, the same key repeats the same request.',
+    ...(wait === undefined ? {} : { retryAfterMs: wait * 1000 }),
+    requestId: err.requestId,
+    cause: err,
+  });
+}
+
+/**
+ * A problem code safe to name in a `run_command` action and a docs URL. The
+ * code comes from a response body, and an agent may run the action as it
+ * stands, so anything but an upper-case identifier gets no action.
+ */
+const API_CODE_PATTERN = /^[A-Z][A-Z0-9_]*$/;
+
+/**
+ * What to do about each `403` that is not a missing scope, in the words of
+ * its `docs/api-errors/<CODE>.md` page. A code not listed here gets advice
+ * built from the server's message.
+ */
+const FORBIDDEN_ADVICE: ReadonlyMap<string, string> = new Map(
+  Object.entries({
+    LOCATION_REFUSED:
+      'Kash is not available in countries and regions under comprehensive sanctions, judged from where the request comes from. Retrying from the same location will not help. The Terms of Use say where Kash is available: https://kash.bot/terms-of-use',
+    SIGNUP_LOCATION_REFUSED:
+      'Kash cannot create an account from the location this request came from. Retrying from the same location will not help. The Terms of Use say where Kash is available: https://kash.bot/terms-of-use',
+    IP_NOT_ALLOWED:
+      "The key has an IP allowlist and this request came from an address that is not on it. Send it from an allowed address, or ask support@kash.bot to change the key's allowlist: only Kash can.",
+    EDGE_AUTHENTICATION_REQUIRED:
+      'The request did not reach Kash through its edge network. Send it to the API host documented for your environment (--base-url or KASH_BASE_URL), not to another address of the API. Retrying the same way will not help.',
+    ACCOUNT_API_SUSPENDED:
+      "Kash has suspended this account's API access. Do not retry: contact support@kash.bot with the sign-up id or the account's user id.",
+    WITHDRAWAL_EARLY_ACCESS_REQUIRED:
+      'This account may not withdraw through the API yet, or not to this network. Withdraw in the Kash app for now, or to a Solana address if the account may withdraw through the API. Do not retry the same request.',
+    PARTNER_KEY_REQUIRES_IP_ALLOWLIST:
+      'In production a partner key works only as a live (kash_live_) key with a specific IP allowlist: IPv4 ranges of /16 or narrower, IPv6 of /48 or narrower. Ask support@kash.bot to set it: only Kash can. Then send the request again. Retrying without changing the key will not help.',
+  })
+);
+
+/**
+ * Map a `403`. Only a missing scope is fixed by another key: the API's
+ * `INSUFFICIENT_SCOPE` (also what the SDK names a `403` with no code), or a
+ * refusal that names no API code at all. Every other refusal (the caller's
+ * location, an IP allowlist, a suspended account, a feature not yet open) is
+ * `FORBIDDEN`, with the API's code in `apiCode` and advice for that code.
+ * The advice table is a `Map` because the code comes from a response body:
+ * an object lookup would answer `constructor` with a function.
+ */
+function forbiddenError(err: KashAuthorizationError): CliError {
+  const requestId = err.requestId === undefined ? {} : { requestId: err.requestId };
+  const apiCode = apiCodeOf(err);
+  if (apiCode === undefined || apiCode === 'INSUFFICIENT_SCOPE') {
+    return new CliError(err.message, {
+      code: 'INSUFFICIENT_SCOPE',
+      exitCode: EXIT_CODES.AUTH,
+      suggestion:
+        'The API key is valid but is missing the scope this command needs. Make a key that has it: for an agent account with `kash keys create --name <name> --scopes <scopes>`, otherwise under Settings → API Keys at https://app.kash.bot, where withdrawals:write is not offered.',
+      ...requestId,
+      cause: err,
+    });
+  }
+  const serverMessage = err.message.replace(/[\s.]+$/, '');
+  const page = apiCodePage(apiCode);
+  const suggestion =
+    FORBIDDEN_ADVICE.get(apiCode) ??
+    `Kash refused the request (${apiCode}): ${serverMessage}. A key with more scopes will not help.${page.hint}`;
+  return new CliError(err.message, {
+    code: 'FORBIDDEN',
+    exitCode: EXIT_CODES.AUTH,
+    suggestion,
+    ...requestId,
+    ...page.options,
+    cause: err,
+  });
+}
+
+/** Where to read about an API code: its docs page and `kash explain`, or nothing for an unsafe code. */
+export function apiCodePage(apiCode: string): {
+  readonly hint: string;
+  readonly options: Pick<CliErrorOptions, 'docsUrl' | 'actionsOverride'>;
+} {
+  if (!API_CODE_PATTERN.test(apiCode)) return { hint: '', options: { actionsOverride: [] } };
+  const command = `kash explain ${apiCode}`;
+  return {
+    hint: ` Run \`${command}\` for the cause and what to do.`,
+    options: {
+      docsUrl: `${API_ERROR_DOCS_URL_BASE}/${apiCode}`,
+      actionsOverride: [
+        {
+          type: 'run_command' as const,
+          command,
+          description: `Read what ${apiCode} means and how to fix it.`,
+        },
+      ],
+    },
+  };
 }
 
 /**

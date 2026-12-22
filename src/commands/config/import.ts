@@ -11,10 +11,20 @@
  * name are OVERWRITTEN. Pass `--no-overwrite` to skip those — useful
  * when restoring a backup against a partial config.
  *
- * **Redaction guard.** Profiles whose `apiKey` is still the literal
- * marker (`<redacted>` from `config export` without
- * `--include-secrets`) are refused with a clear error. We don't want
- * to silently overwrite a working key with a placeholder string.
+ * **Redaction guard.** A bundle with any profile whose `apiKey` or
+ * `accountSecret` is still the literal marker (`<redacted>` from
+ * `config export` without `--include-secrets`) is refused with a clear
+ * error, and nothing is written. We don't want to silently overwrite a
+ * working key, or an agent account's only secret, with a placeholder.
+ *
+ * **Secret guard.** Overwriting a profile whose agent account secret the
+ * bundle does not carry (another secret, or none) deletes that secret, and
+ * it cannot be recovered. That needs `--yes` in every mode, or a yes at the
+ * terminal; otherwise nothing is written. The merge and the secrets it
+ * puts at risk are computed from the local config as read, and the write
+ * runs only if, under the config file's lock, the local config is still
+ * exactly that: a profile or secret another `kash` process stored
+ * meanwhile is never dropped unconfirmed.
  *
  * **currentProfile.** If the imported file specifies a
  * `currentProfile`, we use it — but only if that profile actually
@@ -27,18 +37,23 @@ import { readFile } from 'node:fs/promises';
 import { Command } from 'commander';
 
 import { CliError, toCliError } from '../../errors.js';
+import { agentAccountFile } from '../../utils/agent-account-store.js';
 import {
   cliFileSchema,
   migrateFileShape,
-  readWholeFile,
-  writeWholeFile,
-  type CliFile,
   type CliConfig,
+  type CliFile,
+} from '../../utils/config-file.js';
+import {
+  readWholeFile,
+  resolveConfigPathsForOverride,
+  writeWholeFile,
 } from '../../utils/config-store.js';
 import { readGlobals } from '../../utils/global-options.js';
 import { log, print, printJson, style } from '../../utils/output.js';
+import { confirmSecretLoss, type SecretAtRisk } from '../../utils/secret-guard.js';
 
-import { REDACTED_API_KEY_MARKER } from './export.js';
+import { REDACTED_SECRET_MARKER, redactSecrets, SECRET_PROFILE_FIELDS } from './export.js';
 
 type ImportOptions = {
   // Commander stores `--no-overwrite` as `{ overwrite: false }` —
@@ -46,6 +61,7 @@ type ImportOptions = {
   // explicit `false` means the user passed `--no-overwrite`.
   overwrite?: boolean;
   dryRun?: boolean;
+  yes?: boolean;
 };
 
 export const importConfigCommand = new Command('import')
@@ -53,6 +69,7 @@ export const importConfigCommand = new Command('import')
   .argument('[file]', 'path to a JSON bundle (omit to read from stdin)')
   .option('--no-overwrite', 'skip profiles whose name already exists locally')
   .option('--dry-run', 'preview the merge without writing to disk')
+  .option('-y, --yes', 'overwrite a profile even if that deletes its agent account secret')
   .addHelpText(
     'after',
     `
@@ -64,45 +81,59 @@ Examples:
 
 Notes:
   - The input format is exactly what \`kash config export\` produces.
-  - Profiles whose apiKey is still \`${REDACTED_API_KEY_MARKER}\` are refused — re-export
-    with --include-secrets to get a round-trippable bundle.
+  - Profiles whose apiKey or accountSecret is still \`${REDACTED_SECRET_MARKER}\` are
+    refused — re-export with --include-secrets to get a round-trippable bundle.
   - --dry-run emits the merged file shape without persisting it. Useful
     for diffing against the on-disk file before committing to a write.
+  - Overwriting a profile whose agent account secret the bundle does not
+    carry deletes that secret, which cannot be recovered: it needs --yes in
+    every mode, or a yes at the terminal.
 `
   )
   .action(async (file: string | undefined, options: ImportOptions, cmd: Command) => {
     const globals = readGlobals(cmd);
     try {
       const raw = await readSource(file);
-      // Redaction check runs first on the raw JSON so users get the
-      // "you exported without --include-secrets" message rather than
-      // a generic schema-validation error (because `<redacted>`
-      // doesn't match the `kash_` prefix the schema enforces).
-      validateRedactionRaw(raw);
       const parsed = parseAndValidate(raw);
 
       const existing = await readWholeFile({
         ...(globals.configPath === undefined ? {} : { configPath: globals.configPath }),
       });
       const merged = mergeFiles(existing, parsed, options.overwrite === false);
+      const configFile = resolveConfigPathsForOverride(globals.configPath).file;
+      const atRisk = secretsLost(existing, merged, configFile);
+      // What is printed never carries a key or a secret: the merge holds
+      // every existing profile's, not only the bundle's.
+      const shown = redactSecrets(merged);
 
       if (options.dryRun === true) {
         if (globals.json) {
-          printJson({ merged, written: false });
+          printJson({ merged: shown, written: false });
         } else {
           log.info('Dry run — no changes written.');
-          print(JSON.stringify(merged, null, 2));
+          print(JSON.stringify(shown, null, 2));
         }
+        return;
+      }
+
+      const confirmed = await confirmSecretLoss(atRisk, {
+        action: 'Importing the bundle',
+        yes: options.yes === true,
+        globals,
+      });
+      if (!confirmed) {
+        log.info('Aborted. Nothing was written.');
         return;
       }
 
       await writeWholeFile(merged, {
         ...(globals.configPath === undefined ? {} : { configPath: globals.configPath }),
+        expect: existing,
       });
 
       if (globals.json) {
         printJson({
-          merged,
+          merged: shown,
           written: true,
           profiles: Object.keys(merged.profiles).sort(),
           currentProfile: merged.currentProfile ?? null,
@@ -176,6 +207,10 @@ function parseAndValidate(raw: string): CliFile {
       cause,
     });
   }
+  // The redaction check runs before the schema so users get the "you
+  // exported without --include-secrets" message rather than a generic
+  // validation error (`<redacted>` fails both fields' formats).
+  refuseRedactedSecrets(parsed);
   // A bundle exported by an earlier version may carry retired fields; bring
   // it up to the current shape exactly as a read of the config file would.
   const result = cliFileSchema.safeParse(migrateFileShape(parsed));
@@ -196,20 +231,49 @@ function parseAndValidate(raw: string): CliFile {
 }
 
 /**
- * Cheap raw-text scan for the redaction marker before strict schema
- * validation runs. The marker is a literal sentinel that real API
- * keys can't collide with (real keys start with `kash_`), so a
- * substring check is safe.
+ * Refuse a bundle in which any profile still carries the redaction marker
+ * in a secret field. Reads the parsed JSON, so the bundle's whitespace
+ * cannot hide a marker (the raw-text scan it replaces missed compact JSON). Each secret field names its own message.
  */
-function validateRedactionRaw(raw: string): void {
-  if (raw.includes(`"apiKey": "${REDACTED_API_KEY_MARKER}"`)) {
-    throw new CliError('Bundle contains redacted API keys — cannot import.', {
-      code: 'INVALID_INPUT',
-      recoverable: true,
-      suggestion:
-        'Re-run `kash config export --include-secrets` on the source machine to produce a round-trippable bundle.',
-    });
+function refuseRedactedSecrets(parsed: unknown): void {
+  if (!isRecord(parsed)) return;
+  // The root too: a pre-v1 bundle is one flat profile.
+  const profiles = [
+    parsed,
+    ...(isRecord(parsed['profiles']) ? Object.values(parsed['profiles']) : []),
+  ];
+  for (const field of SECRET_PROFILE_FIELDS) {
+    const redacted = profiles.some(
+      (profile) => isRecord(profile) && profile[field] === REDACTED_SECRET_MARKER
+    );
+    if (!redacted) continue;
+    throw new CliError(
+      field === 'apiKey'
+        ? 'Bundle contains redacted API keys — cannot import.'
+        : 'Bundle contains a redacted account secret — cannot import.',
+      {
+        code: 'INVALID_INPUT',
+        recoverable: true,
+        suggestion:
+          'Re-run `kash config export --include-secrets` on the source machine to produce a round-trippable bundle.',
+      }
+    );
   }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** The profiles whose stored account secret `merged` no longer holds. */
+function secretsLost(existing: CliFile, merged: CliFile, configFile: string): SecretAtRisk[] {
+  return Object.entries(existing.profiles)
+    .filter(
+      ([name, profile]) =>
+        profile.accountSecret !== undefined &&
+        merged.profiles[name]?.accountSecret !== profile.accountSecret
+    )
+    .map(([profile]) => ({ profile, file: agentAccountFile(configFile, profile) }));
 }
 
 function mergeFiles(existing: CliFile, incoming: CliFile, noOverwrite: boolean): CliFile {

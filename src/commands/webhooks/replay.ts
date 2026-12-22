@@ -26,7 +26,7 @@ import { readFile } from 'node:fs/promises';
 
 import { Command } from 'commander';
 
-import { CliError, CliValidationError, toCliError } from '../../errors.js';
+import { causeMessage, CliError, CliValidationError, toCliError } from '../../errors.js';
 import { parsePositiveInt, readGlobals } from '../../utils/global-options.js';
 import { log, print, printJson, style } from '../../utils/output.js';
 
@@ -553,15 +553,12 @@ async function deliver(args: {
         cause,
       });
     }
-    throw new CliError(
-      `Delivery failed: ${cause instanceof Error ? cause.message : String(cause)}`,
-      {
-        code: 'NETWORK',
-        recoverable: true,
-        suggestion: 'Verify the target URL is reachable from this machine.',
-        cause,
-      }
-    );
+    throw new CliError(`Delivery failed: ${causeMessage(cause)}`, {
+      code: 'NETWORK',
+      recoverable: true,
+      suggestion: 'Verify the target URL is reachable from this machine.',
+      cause,
+    });
   } finally {
     clearTimeout(timer);
   }

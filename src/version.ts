@@ -17,4 +17,4 @@
  * two stay in sync, so a forgotten bump fails CI before the bad
  * release ships to npm.
  */
-export const CLI_VERSION = '0.4.0';
+export const CLI_VERSION = '0.5.0';

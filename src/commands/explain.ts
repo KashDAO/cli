@@ -14,13 +14,11 @@
 import { Command } from 'commander';
 
 import { API_ERROR_DOCS } from '../api-error-bundle.generated.js';
-import { ERROR_CATALOG, lookupErrorCode } from '../error-catalog.js';
+import { API_ERROR_DOCS_URL_BASE, ERROR_CATALOG, lookupErrorCode } from '../error-catalog.js';
 import { CliError, type CliErrorAction } from '../errors.js';
 import { createTable, truncate } from '../utils/formatting.js';
 import { readGlobals } from '../utils/global-options.js';
 import { print, printJson, style } from '../utils/output.js';
-
-const API_DOCS_URL_BASE = 'https://docs.kash.bot/developer-docs/api-errors';
 
 /**
  * Fallback for API server-side codes that aren't in the hand-curated
@@ -98,7 +96,7 @@ Examples:
           : {
               code: r.code,
               source: 'api' as const,
-              docsUrl: `${API_DOCS_URL_BASE}/${r.code}`,
+              docsUrl: `${API_ERROR_DOCS_URL_BASE}/${r.code}`,
               body: r.body,
             }
       );
@@ -113,7 +111,7 @@ Examples:
         // Render the bundled markdown verbatim — it's already formatted
         // for human reading (per-code page template).
         print(resolved.body);
-        print(style.dim(`Docs: ${API_DOCS_URL_BASE}/${resolved.code}`));
+        print(style.dim(`Docs: ${API_ERROR_DOCS_URL_BASE}/${resolved.code}`));
         continue;
       }
       const { entry } = resolved;

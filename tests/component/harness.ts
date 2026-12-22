@@ -84,14 +84,17 @@ export function wrapInProgram(leaf: Command): { program: Command; leafName: stri
  */
 export function captureStreams(): { capture: Capture; restore: () => void } {
   const capture: Capture = { stdout: '', stderr: '' };
-  const stdoutWrite = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
-    capture.stdout += String(chunk);
-    return true;
-  });
-  const stderrWrite = vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
-    capture.stderr += String(chunk);
-    return true;
-  });
+  const into =
+    (stream: keyof Capture) =>
+    (chunk: unknown, ...rest: unknown[]): boolean => {
+      capture[stream] += String(chunk);
+      // A write that waits until it was taken passes a callback, last.
+      const taken = rest.at(-1);
+      if (typeof taken === 'function') taken();
+      return true;
+    };
+  const stdoutWrite = vi.spyOn(process.stdout, 'write').mockImplementation(into('stdout'));
+  const stderrWrite = vi.spyOn(process.stderr, 'write').mockImplementation(into('stderr'));
   return {
     capture,
     restore: () => {
@@ -112,6 +115,7 @@ export function makeMockClient(): {
   redemptions: { create: Mock };
   traces: { get: Mock };
   portfolio: { get: Mock; positions: Mock };
+  balance: { get: Mock };
   account: { usage: Mock };
   marketConversations: {
     start: Mock;
@@ -164,6 +168,9 @@ export function makeMockClient(): {
     portfolio: {
       get: vi.fn(),
       positions: vi.fn(),
+    },
+    balance: {
+      get: vi.fn(),
     },
     account: {
       usage: vi.fn(),

@@ -1,84 +1,48 @@
 #!/usr/bin/env bash
-# trade-replay.sh — safe-retry pattern using a self-generated UUID v4.
+# trade-replay.sh: place one order, however many attempts it takes.
 #
-# We generate the Idempotency-Key UP FRONT (with `uuidgen`) so the
-# very first attempt and every retry share the same key. The server
-# guarantees the trade is created at most once: a successful retry
-# returns the original trade record (`idempotent: true`); a failed
-# retry replays cleanly without double-spending.
+# An order is identified by its client request id. With the same id the API
+# places it once, so the id is saved in a file before the first attempt and
+# read back by every later one. (An idempotency key alone does not cover a
+# trade: the API forgets a key when it answers with an error, and an error
+# can follow a trade it has already recorded.)
 #
-# This is the production-correct pattern. The CLI also offers
-# `--auto-idempotency-key`, which is convenient when you don't need
-# to retry across process boundaries — but if you might retry from a
-# *different* shell or after a crash, generate the key yourself and
-# persist it before the first call.
+# `kash with-retry` repeats the order within this run. If this script is
+# stopped or gives up, run it again with the same order name: it is the same
+# order. A new order needs a new name.
 #
 # Usage:
-#   ./trade-replay.sh <market-id> <outcome> <usdc-amount>
-#
-# Resume after a crash by exporting the previous IDEM_KEY:
-#   IDEM_KEY=<previous-key> ./trade-replay.sh <market-id> <outcome> <amount>
+#   ./trade-replay.sh <order-name> <market-id> <outcome> <usdc-amount>
 #
 # Prerequisites:
 #   - kash CLI on PATH (`npm install -g @kashdao/cli`)
 #   - KASH_API_KEY set, or `kash auth set-key` already run
-#   - jq, uuidgen on PATH
+#   - uuidgen on PATH
 
 set -euo pipefail
 
-MARKET_ID=${1:?market id required}
-OUTCOME=${2:?outcome index required}
-AMOUNT=${3:?USDC amount required}
-MAX_ATTEMPTS=5
+ORDER_NAME=${1:?order name required}
+MARKET_ID=${2:?market id required}
+OUTCOME=${3:?outcome index required}
+AMOUNT=${4:?USDC amount required}
 
-# Generate the Idempotency-Key once. Persist it in case the script is
-# killed mid-flight — the operator can re-run with the same key by
-# exporting IDEM_KEY before invoking again.
-IDEM_KEY=${IDEM_KEY:-$(uuidgen)}
-echo "Using Idempotency-Key=$IDEM_KEY" >&2
+ORDER_FILE="$HOME/.kash-orders/$ORDER_NAME"
+mkdir -p "$HOME/.kash-orders"
+[ -s "$ORDER_FILE" ] || uuidgen >"$ORDER_FILE"
+ORDER_ID=$(cat "$ORDER_FILE")
+AGAIN="$0 $ORDER_NAME $MARKET_ID $OUTCOME $AMOUNT"
+echo "Order id $ORDER_ID, saved in $ORDER_FILE. To repeat this same order: $AGAIN" >&2
 
-ATTEMPT=1
-while (( ATTEMPT <= MAX_ATTEMPTS )); do
-  OUTPUT=$(kash trade buy "$MARKET_ID" \
-    --outcome "$OUTCOME" \
-    --amount "$AMOUNT" \
-    --idempotency-key "$IDEM_KEY" \
-    --wait \
-    --json \
-    --quiet) && rc=0 || rc=$?
+kash with-retry --max-attempts 5 -- trade buy "$MARKET_ID" \
+  --outcome "$OUTCOME" \
+  --amount "$AMOUNT" \
+  --client-request-id "$ORDER_ID" \
+  --wait --json --quiet && rc=0 || rc=$?
 
-  if (( rc == 0 )); then
-    echo "$OUTPUT"
-    exit 0
-  fi
-
-  CODE=$(jq -r '.error.code // "UNEXPECTED"' <<<"$OUTPUT")
-  RECOVERABLE=$(jq -r '.error.recoverable // false' <<<"$OUTPUT")
-  RETRY_AFTER_MS=$(jq -r '.error.retryAfterMs // 0' <<<"$OUTPUT")
-
-  if [[ "$RECOVERABLE" != "true" ]]; then
-    echo "Non-recoverable error [$CODE]; aborting." >&2
-    echo "$OUTPUT" >&2
-    exit 1
-  fi
-
-  # Honor the server's retryAfterMs when present, otherwise back off
-  # linearly. Cap at 30s so a misconfigured retryAfterMs can't pin the
-  # script forever.
-  if (( RETRY_AFTER_MS > 0 )); then
-    SLEEP_S=$(( (RETRY_AFTER_MS + 999) / 1000 ))
-  else
-    SLEEP_S=$(( ATTEMPT * 2 ))
-  fi
-  if (( SLEEP_S > 30 )); then
-    SLEEP_S=30
-  fi
-
-  echo "Attempt $ATTEMPT failed [$CODE]; sleeping ${SLEEP_S}s before retry." >&2
-  sleep "$SLEEP_S"
-  (( ATTEMPT++ )) || true
-done
-
-echo "Exhausted $MAX_ATTEMPTS attempts. Idempotency-Key=$IDEM_KEY" >&2
-echo "Re-run with IDEM_KEY=$IDEM_KEY $0 $* to continue from this point." >&2
-exit 1
+case "$rc" in
+  0) ;;
+  3) echo "Not known whether the order was placed. Repeat it with: $AGAIN" >&2 ;;
+  4) echo "The order was placed and is still running. Follow it: kash trade list" >&2 ;;
+  *) echo "The order was not placed by this run. The error above says why." >&2 ;;
+esac
+exit "$rc"

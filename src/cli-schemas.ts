@@ -60,9 +60,20 @@ export const CliErrorActionSchema = cliErrorActionSchema;
  * The error envelope `kash <cmd> --json` emits on any failure path.
  *
  * Required: `code`, `message`, `recoverable`, `actions`. The optional
- * fields (`suggestion`, `retryAfterMs`, `docsUrl`, `requestId`) appear
- * only when the underlying error provides them — agents pinning to
+ * fields (`suggestion`, `retryAfterMs`, `docsUrl`, `requestId`, `apiCode`,
+ * `idempotencyKey`, `clientRequestId`) appear only when the underlying error provides them — agents pinning to
  * the schema must treat them as optional.
+ *
+ * `code` is the CLI's catalog code (`kash explain`). `apiCode` is the API's
+ * own problem code when the failure is an API answer: several API codes share
+ * one CLI code (`WITHDRAWALS_HELD`, `DAILY_LIMIT_EXCEEDED` and
+ * `INSUFFICIENT_BALANCE` are all `CONFLICT`), so branch on `apiCode` to tell
+ * them apart. Absent for a failure the API did not answer (network, timeout,
+ * SDK or CLI input). Added in 0.5.0.
+ *
+ * `idempotencyKey` and, for a trade, `clientRequestId` name the write that
+ * failed. With `code: 'OUTCOME_UNKNOWN'` it may have been carried out: repeat
+ * it only with these. Added in 0.5.0.
  */
 export const CliErrorEnvelopeSchema = z.object({
   ok: z.literal(false),
@@ -74,6 +85,9 @@ export const CliErrorEnvelopeSchema = z.object({
     retryAfterMs: z.number().int().nonnegative().optional(),
     docsUrl: z.url().optional(),
     requestId: z.string().optional(),
+    apiCode: z.string().optional(),
+    idempotencyKey: z.string().optional(),
+    clientRequestId: z.string().optional(),
     actions: z.array(cliErrorActionSchema),
   }),
 });
@@ -187,9 +201,21 @@ export const CliConfigEnvelopeSchema = z.object({
   baseUrl: z.url(),
   /** Public-API version the profile pins (`YYYY-MM-DD`). */
   apiVersion: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  /**
+   * The profile's agent account: its sign-up id, whether a secret is
+   * stored, and the file that holds it (to back up). The secret itself is
+   * never part of any output: whoever holds it controls the account.
+   */
+  agentAccount: z.object({
+    signupId: z.uuid().nullable(),
+    secretStored: z.boolean(),
+    signupPending: z.boolean(),
+    file: z.string().nullable(),
+  }),
   sources: z.object({
     apiKey: z.enum(['env', 'file', 'unset']),
-    baseUrl: z.enum(['env', 'file', 'default']),
+    /** `inferred`: routed by the API key's prefix (`kash_test_` to staging). */
+    baseUrl: z.enum(['env', 'file', 'inferred', 'default']),
     apiVersion: z.enum(['env', 'file', 'default']),
     profile: z.enum(['flag', 'env', 'file', 'default']),
   }),

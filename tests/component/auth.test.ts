@@ -6,7 +6,7 @@
  * temp file per test, sidestepping global state in $HOME.
  */
 
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -16,6 +16,7 @@ import { logoutCommand } from '../../src/commands/auth/logout.js';
 import { setKeyCommand } from '../../src/commands/auth/set-key.js';
 import { statusCommand } from '../../src/commands/auth/status.js';
 import { configureOutput } from '../../src/utils/output.js';
+import { readProfile, writeProfile } from './agent-account-fixtures.js';
 import { captureStreams, parseJsonStdout, runViaProgram, wrapInProgram } from './harness.js';
 
 function tmpConfigPath(): string {
@@ -63,6 +64,14 @@ describe('kash auth set-key', () => {
     };
     expect(onDisk.version).toBe(1);
     expect(onDisk.profiles['staging']!.apiKey).toBe('kash_test_aaaaaaaaaaaaaaaaa');
+  });
+
+  it('warns on stderr about a key on the command line, and never repeats it', async () => {
+    const { program, leafName } = wrapInProgram(setKeyCommand);
+    const key = 'kash_test_aaaaaaaaaaaaaaaaa';
+    await runViaProgram(program, leafName, [key], ['--config', tmpConfigPath()]);
+    expect(capture.stderr).toContain('shell history');
+    expect(capture.stdout + capture.stderr).not.toContain(key);
   });
 
   it('rejects a key without the kash_ prefix', async () => {
@@ -184,5 +193,25 @@ describe('kash auth logout', () => {
       profiles: Record<string, { apiKey?: string }>;
     };
     expect(onDisk.profiles['staging']?.apiKey).toBeUndefined();
+  });
+
+  it('keeps the agent account secret and says so', async () => {
+    const secret = 'eXrdgfRnX2OzVqxbhFBQwtSPU6eVMTfNraPBXwKZKgg';
+    const signupId = 'e4d8ff19-bae5-474a-ba55-fb23d6653a8e';
+    const path = tmpConfigPath();
+    writeProfile(path, {
+      apiKey: 'kash_test_agentkeyagentkey1234',
+      signupId,
+      accountSecret: secret,
+    });
+
+    const { program, leafName } = wrapInProgram(logoutCommand);
+    await runViaProgram(program, leafName, [], ['--config', path]);
+
+    expect(capture.stdout + capture.stderr).toContain(
+      'The agent account secret stays in this profile; only the API key was removed.'
+    );
+    expect(capture.stdout + capture.stderr).not.toContain(secret.slice(0, 4));
+    expect(readProfile(path)).toEqual({ signupId, accountSecret: secret });
   });
 });

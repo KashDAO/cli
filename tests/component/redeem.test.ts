@@ -60,7 +60,7 @@ describe('kash redeem', () => {
     // Outcome 42 is past the old [0, 7] ceiling; 96-outcome markets exist.
     expect(client.redemptions.create).toHaveBeenCalledWith(
       { marketId: MARKET_ID, outcomeIndex: 42 },
-      {}
+      { idempotencyKey: expect.any(String) }
     );
     expect(buildClientMock).toHaveBeenCalledWith(expect.objectContaining({ requireAuth: true }));
     const json = parseJsonStdout(capture) as { id: string; kind: string };

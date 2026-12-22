@@ -15,21 +15,26 @@
  *      capturing the 202 envelope into a file or secret store).
  *   3. Interactive prompt — TTY only, prompt goes to stderr so the
  *      stdout pipe stays clean.
+ *
+ * The trade id and its single-use token make a repeat safe: a trade is
+ * released once. No message ever shows the token.
  */
 
 import { Command } from 'commander';
 
-import { CliValidationError, toCliError } from '../../errors.js';
+import { CliValidationError } from '../../errors.js';
 import { buildClient } from '../../utils/client.js';
 import { colorStatus, formatUsdcDecimal } from '../../utils/formatting.js';
 import { accountOption, actsForAccount, readGlobals } from '../../utils/global-options.js';
+import { withIdempotencyOptions, type IdempotencyFlags } from '../../utils/idempotency.js';
+import { prepareMoneyRequest } from '../../utils/money-request.js';
 import { log, print, printJson, style } from '../../utils/output.js';
 
-type ConfirmOptions = {
+type ConfirmOptions = IdempotencyFlags & {
   tokenStdin?: boolean;
 };
 
-export const confirmCommand = actsForAccount(new Command('confirm'))
+export const confirmCommand = withIdempotencyOptions(actsForAccount(new Command('confirm')))
   .description('Confirm a high-value trade using its one-time token.')
   .argument('<id>', 'trade UUID')
   .argument('[token]', 'confirmation token (omit to read from stdin or prompt)')
@@ -54,12 +59,25 @@ Examples:
       const globals = readGlobals(cmd);
       const token = await resolveToken(positional, options);
 
+      const request = prepareMoneyRequest(cmd, {
+        subject: 'the confirmation',
+        done: 'accepted',
+        check: `kash trade status ${id}`,
+        flags: options,
+        replayArgs: options.tokenStdin === true ? [id] : [id, '--token-stdin'],
+      });
+
+      const { client } = await buildClient({ requireAuth: true, globals });
       let trade;
+      await request.announce(globals);
       try {
-        const { client } = await buildClient({ requireAuth: true, globals });
-        trade = await client.trades.confirm(id, { token }, accountOption(globals));
+        trade = await client.trades.confirm(
+          id,
+          { token },
+          { idempotencyKey: request.idempotencyKey, ...accountOption(globals) }
+        );
       } catch (cause) {
-        throw toCliError(cause);
+        throw request.failed(cause);
       }
 
       if (globals.json) {

@@ -78,10 +78,19 @@ describe('kash trade buy', () => {
     const { program, leafName } = wrapInProgram(buyCommand);
     await runViaProgram(program, leafName, [MARKET_ID, '--outcome', '0', '--amount', '10']);
 
-    expect(client.trades.create).toHaveBeenCalledWith(
-      { marketId: MARKET_ID, outcomeIndex: 0, amount: '10', side: 'buy' },
-      {}
-    );
+    const [body, options] = client.trades.create.mock.calls[0] as [
+      { clientRequestId: string },
+      { idempotencyKey: string },
+    ];
+    // Every trade carries an id, shown before it is sent.
+    expect(body).toEqual({
+      marketId: MARKET_ID,
+      outcomeIndex: 0,
+      amount: '10',
+      side: 'buy',
+      clientRequestId: options.idempotencyKey,
+    });
+    expect(capture.stderr).toContain(`--client-request-id ${body.clientRequestId}`);
     expect(capture.stdout).toContain(TRADE_ID);
   });
 
@@ -304,7 +313,7 @@ describe('kash trade buy', () => {
     expect(partial.partial).toBe(true);
   });
 
-  it('--wait surfaces resume-command on stderr when waitForCompletion rejects (human mode)', async () => {
+  it('--wait that ends early says the trade was placed and how to follow it', async () => {
     const client = makeMockClient();
     client.trades.create.mockResolvedValue({ ...tradeResource(), idempotent: false });
     client.trades.waitForCompletion.mockRejectedValue(new Error('poll deadline exceeded'));
@@ -313,10 +322,11 @@ describe('kash trade buy', () => {
     const { program, leafName } = wrapInProgram(buyCommand);
     await expect(
       runViaProgram(program, leafName, [MARKET_ID, '--outcome', '0', '--amount', '10', '--wait'])
-    ).rejects.toBeDefined();
-
-    expect(capture.stderr).toContain(TRADE_ID);
-    expect(capture.stderr).toContain('kash trade status');
+    ).rejects.toMatchObject({
+      code: 'ACCEPTED_NOT_FINISHED',
+      exitCode: 4,
+      suggestion: expect.stringContaining(`kash trade status ${TRADE_ID} --poll`),
+    });
   });
 
   it('does NOT emit a partial record when client.trades.create rejects (pre-create failure)', async () => {
@@ -502,7 +512,11 @@ describe('kash trade confirm', () => {
     const { program, leafName } = wrapInProgram(confirmCommand);
     await runViaProgram(program, leafName, [TRADE_ID, 'mytoken']);
 
-    expect(client.trades.confirm).toHaveBeenCalledWith(TRADE_ID, { token: 'mytoken' }, {});
+    expect(client.trades.confirm).toHaveBeenCalledWith(
+      TRADE_ID,
+      { token: 'mytoken' },
+      { idempotencyKey: expect.any(String) }
+    );
   });
 
   it('maps a conflict from confirm to CONFLICT', async () => {

@@ -29,11 +29,8 @@ import { CliValidationError } from '../../errors.js';
 import { buildClient } from '../../utils/client.js';
 import { colorStatus, formatUsdcAtomicExact } from '../../utils/formatting.js';
 import { accountOption, actsForAccount, readGlobals } from '../../utils/global-options.js';
-import {
-  resolveIdempotencyKey,
-  withIdempotencyOptions,
-  type IdempotencyFlags,
-} from '../../utils/idempotency.js';
+import { withIdempotencyOptions, type IdempotencyFlags } from '../../utils/idempotency.js';
+import { prepareMoneyRequest } from '../../utils/money-request.js';
 import { log, print, printJson, style } from '../../utils/output.js';
 
 import {
@@ -72,13 +69,19 @@ approves the request.
 Examples:
   $ kash requests submit 7c1d...                       # shows the quote, asks to confirm
   $ kash requests submit 7c1d... --launch kash_only
-  $ kash requests submit 7c1d... --yes --auto-idempotency-key --json --quiet
+  $ kash requests submit 7c1d... --yes --json --quiet
 `
   )
   .action(async (requestId: string, options: SubmitOptions, cmd: Command) => {
     const globals = readGlobals(cmd);
     const launch = parseLaunchChoice(options.launch);
-    const idempotencyKey = resolveIdempotencyKey(options);
+    const request = prepareMoneyRequest(cmd, {
+      subject: 'the market request',
+      done: 'submitted',
+      check: `kash requests show ${requestId}`,
+      flags: options,
+    });
+    const { idempotencyKey } = request;
     const confirmed = options.yes === true;
     const interactive = process.stdin.isTTY === true && !globals.json && !globals.quiet;
     if (!confirmed && !interactive) {
@@ -97,9 +100,12 @@ Examples:
       if (!quote.submittable) {
         // Not submittable always names why; an answer that does not is
         // incomplete, never "blocked" with nothing to fix.
-        throw quote.blockers.length === 0
-          ? incompleteQuoteError(requestId)
-          : submitBlockedError(requestId, quote.blockers);
+        // A repeat of a submit that went through is blocked by its own success.
+        throw request.refused(
+          quote.blockers.length === 0
+            ? incompleteQuoteError(requestId)
+            : submitBlockedError(requestId, quote.blockers)
+        );
       }
       // A submittable quote always carries its price (the SDK's type says so).
       const price = quote.sponsorship;
@@ -108,18 +114,20 @@ Examples:
         return;
       }
 
-      const result = await client.marketRequests.submit(
-        requestId,
-        {
-          expectedSponsoredAtomic: price.sponsoredAtomic,
-          expectedYouPayAtomic: price.youPayAtomic,
-          ...(launch === undefined ? {} : { launch }),
-        },
-        {
-          ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
-          ...account,
-        }
-      );
+      await request.announce(globals);
+      const result = await client.marketRequests
+        .submit(
+          requestId,
+          {
+            expectedSponsoredAtomic: price.sponsoredAtomic,
+            expectedYouPayAtomic: price.youPayAtomic,
+            ...(launch === undefined ? {} : { launch }),
+          },
+          { idempotencyKey, ...account }
+        )
+        .catch((cause: unknown) => {
+          throw request.failed(cause, (refusal) => toRequestCliError(refusal, requestId));
+        });
       const { submission } = result;
 
       if (globals.json) {
@@ -131,7 +139,7 @@ Examples:
             youPayAtomic: price.youPayAtomic,
             quotedAt: quote.quotedAt,
           },
-          ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+          idempotencyKey,
         });
         return;
       }
@@ -149,7 +157,7 @@ Examples:
         `  ${style.dim('You pay     ')} ${formatUsdcAtomicExact(submission.contributionAmountAtomic)} ${style.dim('(once review approves it)')}`
       );
       print(`  ${style.dim('Launch      ')} ${describeLaunch(submission.launch)}`);
-      if (idempotencyKey !== undefined) print(`  ${style.dim('Idem. key   ')} ${idempotencyKey}`);
+      print(`  ${style.dim('Idem. key   ')} ${idempotencyKey}`);
       log.info(`Follow it with: kash requests watch ${submission.requestId}`);
     } catch (cause) {
       throw toRequestCliError(cause, requestId);

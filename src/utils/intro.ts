@@ -49,7 +49,7 @@ export const INTRO_SUGGESTIONS: readonly IntroSuggestion[] = [
 ];
 
 /** Dashboard URL surfaced alongside the suggestions. */
-export const DOCS_URL = 'https://kash.bot/docs/cli';
+export const DOCS_URL = 'https://docs.kash.bot/developer-docs/cli/overview';
 
 export type IntroEnvelope = {
   readonly name: 'kash';

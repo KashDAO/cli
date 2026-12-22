@@ -10,11 +10,8 @@ import { Command } from 'commander';
 import { buildClient } from '../../utils/client.js';
 import { colorStatus } from '../../utils/formatting.js';
 import { accountOption, actsForAccount, readGlobals } from '../../utils/global-options.js';
-import {
-  resolveIdempotencyKey,
-  withIdempotencyOptions,
-  type IdempotencyFlags,
-} from '../../utils/idempotency.js';
+import { withIdempotencyOptions, type IdempotencyFlags } from '../../utils/idempotency.js';
+import { prepareMoneyRequest } from '../../utils/money-request.js';
 import { log, print, printJson, style } from '../../utils/output.js';
 
 import { toRequestCliError } from './shared.js';
@@ -31,28 +28,35 @@ export const withdrawRequestCommand = withIdempotencyOptions(
     `
 Examples:
   $ kash requests withdraw 7c1d...
-  $ kash requests withdraw 7c1d... --auto-idempotency-key --json --quiet
+  $ kash requests withdraw 7c1d... --json --quiet
 `
   )
   .action(async (requestId: string, options: IdempotencyFlags, cmd: Command) => {
     const globals = readGlobals(cmd);
-    const idempotencyKey = resolveIdempotencyKey(options);
+    const request = prepareMoneyRequest(cmd, {
+      subject: 'the market request',
+      done: 'withdrawn',
+      check: `kash requests show ${requestId}`,
+      flags: options,
+    });
+    const { idempotencyKey } = request;
+    const { client } = await buildClient({ requireAuth: true, globals });
     let result: MarketRequestWithdrawResult;
+    await request.announce(globals);
     try {
-      const { client } = await buildClient({ requireAuth: true, globals });
       result = await client.marketRequests.withdraw(requestId, {
-        ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+        idempotencyKey,
         ...accountOption(globals),
       });
     } catch (cause) {
-      throw toRequestCliError(cause, requestId);
+      throw request.failed(cause, (refusal) => toRequestCliError(refusal, requestId));
     }
 
     if (globals.json) {
       printJson({
         ...result.marketRequest,
         idempotentReplay: result.idempotentReplay,
-        ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
+        idempotencyKey,
       });
       return;
     }
@@ -60,5 +64,5 @@ Examples:
       `Market request ${result.marketRequest.id} withdrawn${result.idempotentReplay ? ' (idempotent replay)' : ''}.`
     );
     print(`  ${style.dim('Status     ')} ${colorStatus(result.marketRequest.status)}`);
-    if (idempotencyKey !== undefined) print(`  ${style.dim('Idem. key  ')} ${idempotencyKey}`);
+    print(`  ${style.dim('Idem. key  ')} ${idempotencyKey}`);
   });
