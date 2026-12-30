@@ -24,6 +24,7 @@ import {
   prepareMoneyRequest,
   tradeClientRequestId,
 } from '../../utils/money-request.js';
+import { nextCommand } from '../../utils/next-command.js';
 import { isQuiet, log, print, printJson, style } from '../../utils/output.js';
 import { parseOutcomeIndex, validateUsdcDecimalShape } from '../../utils/trade-input.js';
 
@@ -137,11 +138,11 @@ export async function placeTrade({
   const request = prepareMoneyRequest(cmd, {
     subject: 'the trade',
     done: 'placed',
-    check: 'kash trade list',
+    check: ['trade', 'list'],
     isTrade: true,
     flags: options,
   });
-  const { idempotencyKey, clientRequestId } = request.sent;
+  const { idempotencyKey, clientRequestId } = request;
   const { client } = await buildClient({ requireAuth: true, globals });
   let response: TradeCreateResult;
   await request.announce(globals);
@@ -160,6 +161,8 @@ export async function placeTrade({
     throw request.failed(cause);
   }
 
+  const follow = nextCommand(['trade', 'status', response.id, '--poll']);
+
   // The flat result (TradeResource + idempotent + optional confirmation) —
   // see SDK's `TradeCreateResult`.
   if (response.confirmation) {
@@ -168,7 +171,7 @@ export async function placeTrade({
       return;
     }
     log.warn(
-      'High-value trade — server returned 202. Confirm with `kash trade confirm <id> <token>`.'
+      `High-value trade — server returned 202. Confirm with \`${nextCommand(['trade', 'confirm', response.id])} <token>\`.`
     );
     print(`  ${style.dim('Trade id   ')} ${response.id}`);
     print(`  ${style.dim('Status     ')} ${colorStatus(response.status)}`);
@@ -188,7 +191,7 @@ export async function placeTrade({
     print(`  ${style.dim('Trade id   ')} ${response.id}`);
     print(`  ${style.dim('Status     ')} ${colorStatus(response.status)}`);
     print(`  ${style.dim('Amount     ')} ${formatUsdcDecimal(response.amount)}`);
-    log.info("Run 'kash trade status <id> --poll' to follow it to completion.");
+    log.info(`Follow it to completion with: ${follow}`);
     return;
   }
 
@@ -216,7 +219,7 @@ export async function placeTrade({
     }
     throw request.notFinished(cause, {
       id: response.id,
-      command: `kash trade status ${response.id} --poll`,
+      command: follow,
     });
   }
 
@@ -302,7 +305,7 @@ function renderTerminal(trade: TradeResource): void {
     print(
       `  ${style.dim('Error      ')} [${trade.errorCode ?? 'UNKNOWN'}] ${trade.errorMessage ?? ''}`
     );
-    log.info(`Inspect the full timeline: kash trace ${trade.correlationId}`);
+    log.info(`Inspect the full timeline: ${nextCommand(['trace', trade.correlationId])}`);
   }
 }
 

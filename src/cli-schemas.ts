@@ -213,7 +213,8 @@ export const CliConfigEnvelopeSchema = z.object({
     file: z.string().nullable(),
   }),
   sources: z.object({
-    apiKey: z.enum(['env', 'file', 'unset']),
+    /** `file` is the config file; `key-file` the one `--key-from` names. */
+    apiKey: z.enum(['env', 'file', 'key-file', 'unset']),
     /** `inferred`: routed by the API key's prefix (`kash_test_` to staging). */
     baseUrl: z.enum(['env', 'file', 'inferred', 'default']),
     apiVersion: z.enum(['env', 'file', 'default']),

@@ -23,6 +23,7 @@ import { CliValidationError, toCliError } from '../../errors.js';
 import { setCurrentProfile, updateConfig } from '../../utils/config-store.js';
 import { redact } from '../../utils/formatting.js';
 import { readGlobals } from '../../utils/global-options.js';
+import { nextCommand } from '../../utils/next-command.js';
 import { log, printJson } from '../../utils/output.js';
 
 type SetKeyOptions = {
@@ -89,7 +90,7 @@ Examples:
 
     if (positional !== undefined) {
       log.warn(
-        'The key was on the command line, so your shell history may hold it. Next time run `kash auth set-key` and paste it when asked, or use --from-stdin.'
+        `The key was on the command line, so your shell history may hold it. Next time run \`${nextCommand('auth set-key', { profile: result.profile })}\` and paste it when asked, or use --from-stdin.`
       );
     }
 
@@ -150,7 +151,7 @@ async function resolveKey(positional: string | undefined, options: SetKeyOptions
   // data into the command).
   throw new CliValidationError(
     'No API key provided.',
-    'Use --from-stdin to read the key from a pipe, or run `kash auth set-key` in a terminal, which asks for it.'
+    `Use --from-stdin to read the key from a pipe, or run \`${nextCommand('auth set-key')}\` in a terminal, which asks for it.`
   );
 }
 

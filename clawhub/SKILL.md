@@ -1,7 +1,7 @@
 ---
 name: kashdao-cli
 description: Trade prediction markets non-custodially via the official KashDAO CLI (@kashdao/cli) — markets list/get, quotes, trade buy/sell with idempotency, redemptions, portfolio, USDC deposits and withdrawals, agent account sign-up and keys, webhooks management, and request tracing, over the Kash REST API.
-version: 0.5.0
+version: 0.6.0
 metadata:
   openclaw:
     requires:
@@ -79,8 +79,8 @@ per-shell without persisting, set `KASH_API_KEY` in the environment.
 
 ### Or create an agent account (no browser)
 
-Requires `@kashdao/cli` 0.5.0 or later (`kash --version`): older
-versions have no `signup` command.
+Requires `@kashdao/cli` 0.6.0 or later (`kash --version`): 0.5.0
+prints a new key, and older versions have no `signup` command.
 
 An agent can create its own Kash account. `kash signup` generates the
 account secret, stores it in the profile's account file
@@ -107,8 +107,10 @@ kash --profile agent account show --json --quiet | jq -r .depositAddress
   minute (up to 2 minutes).
 - A `422 TERMS_VERSION_MISMATCH` names the current version in its
   `suggestion`. Ask the operator; never accept it on their behalf.
-- Keys: `kash keys list`, `kash keys create --name <name> [--store]`
-  (prints the key once unless `--store`), `kash keys revoke <keyId>` or
+- Keys: `kash keys list`, `kash keys create --name <name>` (saves the key
+  in a 0600 file and prints its path, `keyFile`; never add `--show-key`,
+  which prints the key; `--store` makes it the profile's key instead),
+  `kash keys revoke <keyId>` or
   `--self`. At most 5 active keys.
 - A lost or leaked key: `kash recover --name <name> --yes` revokes every
   active key and stores a new one.
@@ -195,7 +197,7 @@ new order.
   attempt was refused. The CLI keeps reporting it as unknown.
 
 A key an agent issues for its own account is on the free tier: at most
-500 USDC a trade, buys and sells alike, and 1,000 USDC a day per key,
+5,000 USDC a trade, buys and sells alike, and 10,000 USDC a day per key,
 counted from 00:00 UTC. A trade over the first is refused with
 `SPENDING_LIMIT_EXCEEDED`. The day's total adds up the amounts asked for,
 sells included; a buy that would pass it is accepted and then ends
@@ -291,8 +293,9 @@ kash webhooks list --limit 10 --json
 # Redeliver a specific event
 kash webhooks redeliver <event-id> --json
 
-# Rotate the webhook signing secret (60s cooldown)
-kash webhooks rotate-secret --json
+# Rotate the webhook signing secret (60s cooldown). It is saved in a 0600
+# file, named as webhookSecretFile. Never add --show-secret: it prints it.
+kash webhooks rotate-secret --yes --json
 ```
 
 ### Request tracing
@@ -344,6 +347,7 @@ and `kash explain <apiCode>` prints its page.
 | `--idempotency-key`   | Repeat the withdrawal or redemption an earlier run sent.      |
 | `--wait`              | Block until terminal status. Pairs with `--wait-timeout-ms`.  |
 | `--profile <name>`    | Select a named profile (multi-account / multi-env workflows). |
+| `--key-from <source>` | Send only the key of `profile`, `env` or `file:<path>`.       |
 | `--base-url <url>`    | Override the auto-routed base URL.                            |
 | `--timeout-ms <n>`    | Override the per-request timeout (default 30s).               |
 

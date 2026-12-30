@@ -17,21 +17,22 @@ kash [global flags] <command> [args]
 
 ### Global flags
 
-| Flag                   | Description                                                                                                                                                                    | Default |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------- |
-| `--json`               | emit machine-readable JSON instead of human-formatted output                                                                                                                   | `false` |
-| `--quiet`              | suppress spinners, progress, informational logs, AND human-mode tables (pair with --json — bare --quiet on a list/get command produces no stdout at all by design)             | `false` |
-| `--no-color`           | disable ANSI color in human-mode output                                                                                                                                        |         |
-| `--debug`              | emit SDK request/response/retry/error traces to stderr; pairs with --json for NDJSON traces                                                                                    | `false` |
-| `-p, --profile <name>` | pick a named profile from ~/.kash/config.json (overrides KASH_PROFILE)                                                                                                         |         |
-| `--config <path>`      | use an explicit config file path instead of ~/.kash/config.json (overrides KASH_CONFIG)                                                                                        |         |
-| `--base-url <url>`     | override the API base URL for this invocation only                                                                                                                             |         |
-| `--max-retries <n>`    | override the SDK retry budget for this invocation only                                                                                                                         |         |
-| `--timeout-ms <n>`     | override the SDK request timeout (ms) for this invocation only                                                                                                                 |         |
-| `--api-version <date>` | pin against a public-API contract date (sent as 'X-Kash-Api-Version: <date>'). Overrides the profile's apiVersion and KASH_API_VERSION (default 2026-08-19).                   |         |
-| `--fields <list>`      | comma-separated dot-paths to project on JSON output (e.g. id,title,outcomes.label)                                                                                             |         |
-| `--filter <expr>`      | boolean predicate on JSON entries (e.g. 'status==ACTIVE && outcomeCount>2')                                                                                                    |         |
-| `--account <id>`       | partner keys: the partner account (UUID) to act for, sent as 'Kash-Account'. Taken by trade, portfolio, balance, redeem, trace, conversations and requests; refused elsewhere. |         |
+| Flag                   | Description                                                                                                                                                                       | Default |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `--json`               | emit machine-readable JSON instead of human-formatted output                                                                                                                      | `false` |
+| `--quiet`              | suppress spinners, progress, informational logs, AND human-mode tables (pair with --json — bare --quiet on a list/get command produces no stdout at all by design)                | `false` |
+| `--no-color`           | disable ANSI color in human-mode output                                                                                                                                           |         |
+| `--debug`              | emit SDK request/response/retry/error traces to stderr; pairs with --json for NDJSON traces                                                                                       | `false` |
+| `-p, --profile <name>` | pick a named profile from ~/.kash/config.json (overrides KASH_PROFILE)                                                                                                            |         |
+| `--config <path>`      | use an explicit config file path instead of ~/.kash/config.json (overrides KASH_CONFIG)                                                                                           |         |
+| `--key-from <source>`  | send only the key from this source, and stop if it holds none: profile (at the address of the profile or --base-url; KASH_BASE_URL is ignored), env (KASH_API_KEY) or file:<path> |         |
+| `--base-url <url>`     | override the API base URL for this invocation only                                                                                                                                |         |
+| `--max-retries <n>`    | override the SDK retry budget for this invocation only                                                                                                                            |         |
+| `--timeout-ms <n>`     | override the SDK request timeout (ms) for this invocation only                                                                                                                    |         |
+| `--api-version <date>` | pin against a public-API contract date (sent as 'X-Kash-Api-Version: <date>'). Overrides the profile's apiVersion and KASH_API_VERSION (default 2026-08-19).                      |         |
+| `--fields <list>`      | comma-separated dot-paths to project on JSON output (e.g. id,title,outcomes.label)                                                                                                |         |
+| `--filter <expr>`      | boolean predicate on JSON entries (e.g. 'status==ACTIVE && outcomeCount>2')                                                                                                       |         |
+| `--account <id>`       | partner keys: the partner account (UUID) to act for, sent as 'Kash-Account'. Taken by trade, portfolio, balance, redeem, trace, conversations and requests; refused elsewhere.    |         |
 
 ## Commands
 
@@ -119,16 +120,19 @@ List the account's API keys, newest first (revoked ones included).
 
 #### `kash keys create`
 
-Issue an API key with the account secret (agent accounts; shown once).
+Issue an API key with the account secret and save it in a private file (agent accounts).
 
 **Options**
 
-| Flag                  | Description                                                                            | Default |
-| --------------------- | -------------------------------------------------------------------------------------- | ------- |
-| `--name <name>`       | a label for the key, 1 to 80 characters                                                |         |
-| `--scopes <a,b>`      | scopes, comma-separated (default: the agent scopes; withdrawals:write only when named) |         |
-| `--webhook-url <url>` | deliver the key's webhooks to this HTTPS URL (its signing secret is printed once)      |         |
-| `--store`             | replace the profile's API key with the new key and print only its prefix               |         |
+| Flag                  | Description                                                                                       | Default |
+| --------------------- | ------------------------------------------------------------------------------------------------- | ------- |
+| `--name <name>`       | a label for the key, 1 to 80 characters                                                           |         |
+| `--scopes <a,b>`      | scopes, comma-separated (default: the agent scopes; withdrawals:write only when named)            |         |
+| `--webhook-url <url>` | deliver the key's webhooks to this HTTPS URL (its signing secret is saved in a private file)      |         |
+| `-o, --out <path>`    | save the key in this new file (mode 0600; default: a new file beside the config file)             |         |
+| `--show-key`          | print the key and its signing secret instead of saving them: whatever reads the output holds them |         |
+| `--show-secret`       | print the signing secret of --webhook-url instead of saving it                                    |         |
+| `--store`             | replace the profile's API key with the new key and print only its prefix                          |         |
 
 #### `kash keys revoke`
 
@@ -150,12 +154,13 @@ Revoke every active key of the agent account and store a new one (with the accou
 
 **Options**
 
-| Flag                  | Description                                                                           | Default |
-| --------------------- | ------------------------------------------------------------------------------------- | ------- |
-| `--name <name>`       | a label for the new key, 1 to 80 characters                                           |         |
-| `--scopes <a,b>`      | scopes of the new key, comma-separated (default: the agent scopes)                    |         |
-| `--webhook-url <url>` | deliver the new key's webhooks to this HTTPS URL (its signing secret is printed once) |         |
-| `-y, --yes`           | recover without asking (required without a terminal, and with --json or --quiet)      |         |
+| Flag                  | Description                                                                                      | Default |
+| --------------------- | ------------------------------------------------------------------------------------------------ | ------- |
+| `--name <name>`       | a label for the new key, 1 to 80 characters                                                      |         |
+| `--scopes <a,b>`      | scopes of the new key, comma-separated (default: the agent scopes)                               |         |
+| `--webhook-url <url>` | deliver the new key's webhooks to this HTTPS URL (its signing secret is saved in a private file) |         |
+| `--show-secret`       | print the signing secret instead of saving it                                                    |         |
+| `-y, --yes`           | recover without asking (required without a terminal, and with --json or --quiet)                 |         |
 
 ### `kash markets`
 
@@ -609,9 +614,11 @@ Rotate the webhook signing secret for the current API key.
 
 **Options**
 
-| Flag        | Description                                                     | Default |
-| ----------- | --------------------------------------------------------------- | ------- |
-| `-y, --yes` | skip the interactive confirmation (required for --json --quiet) |         |
+| Flag               | Description                                                                              | Default |
+| ------------------ | ---------------------------------------------------------------------------------------- | ------- |
+| `-y, --yes`        | skip the interactive confirmation (required for --json --quiet)                          |         |
+| `-o, --out <path>` | save the secret in this new file (mode 0600; default: a new file beside the config file) |         |
+| `--show-secret`    | print the secret instead of saving it                                                    |         |
 
 #### `kash webhooks redeliver`
 

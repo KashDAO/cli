@@ -15,6 +15,7 @@
  * unconfirmed.
  */
 
+import { existsSync } from 'node:fs';
 import readline from 'node:readline/promises';
 
 import { Command } from 'commander';
@@ -27,6 +28,7 @@ import {
 } from '../../utils/config-store.js';
 import { readGlobals } from '../../utils/global-options.js';
 import { log, printJson } from '../../utils/output.js';
+import { secretsDirOf } from '../../utils/secret-files.js';
 import { confirmSecretLoss } from '../../utils/secret-guard.js';
 
 type ResetOptions = {
@@ -42,7 +44,8 @@ export const resetConfigCommand = new Command('reset')
 An agent account's secret (in ~/.kash/config.json.accounts/) is deleted
 too, and it cannot be recovered: back it up first. Deleting one needs
 --yes in every mode, or a yes at the terminal. Other files in that
-directory are kept.
+directory are kept, and so are the keys and signing secrets saved in
+~/.kash/config.json.keys/: delete those files yourself.
 
 Examples:
   $ kash config reset
@@ -84,11 +87,14 @@ Examples:
       throw toCliError(cause);
     }
 
+    const kept = secretsDirOf(paths.file);
+    const keepsSecretFiles = existsSync(kept);
     if (globals.json) {
       printJson({
         ok: true,
         deleted: paths.file,
         deletedAccounts: accounts.map((account) => account.profile),
+        ...(keepsSecretFiles ? { keptSecretFiles: kept } : {}),
       });
       return;
     }
@@ -97,6 +103,9 @@ Examples:
       log.warn(
         `Deleted the agent account of ${accounts.map((account) => `"${account.profile}"`).join(', ')}.`
       );
+    }
+    if (keepsSecretFiles) {
+      log.warn(`The keys and signing secrets saved in ${kept} were not deleted.`);
     }
   });
 

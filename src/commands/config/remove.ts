@@ -1,7 +1,7 @@
 /**
  * `kash config remove <profile>` — delete a named profile from the
  * config file, with its agent account. Refuses to delete the active
- * profile (consistent with `kash auth logout` which only clears the
+ * profile, the one KASH_PROFILE selects included (consistent with `kash auth logout` which only clears the
  * apiKey). A profile holding an agent account secret is deleted only with
  * `--yes` or a yes at the terminal: the secret cannot be recovered. The
  * account file is checked again under the config file's lock, so one
@@ -16,9 +16,10 @@
 import { Command } from 'commander';
 
 import { toCliError } from '../../errors.js';
-import { deleteProfile, listAgentAccounts } from '../../utils/config-store.js';
+import { deleteProfile, listAgentAccounts, listProfiles } from '../../utils/config-store.js';
 import { readGlobals } from '../../utils/global-options.js';
 import { log, printJson } from '../../utils/output.js';
+import { isCredentialName } from '../../utils/scrub.js';
 import { confirmSecretLoss } from '../../utils/secret-guard.js';
 
 export const removeProfileCommand = new Command('remove')
@@ -30,7 +31,8 @@ export const removeProfileCommand = new Command('remove')
     `
 A profile's agent account secret is deleted with it, and it cannot be
 recovered: back up its account file first. Deleting one needs --yes in
-every mode, or a yes at the terminal.
+every mode, or a yes at the terminal. The keys and signing secrets saved in
+~/.kash/config.json.keys/ are kept: delete those files yourself.
 
 Examples:
   $ kash config remove staging
@@ -41,13 +43,17 @@ Examples:
     const globals = readGlobals(cmd);
     const configPathOpt =
       globals.configPath === undefined ? {} : { configPath: globals.configPath };
+    let shown: string;
     let updated;
     try {
+      // A key or a secret typed as the name is not repeated.
+      const { profiles } = await listProfiles(configPathOpt);
+      shown = isCredentialName(profile, profiles.includes(profile)) ? '[hidden]' : profile;
       const atRisk = (await listAgentAccounts(configPathOpt)).filter(
         (account) => account.profile === profile
       );
       const confirmed = await confirmSecretLoss(atRisk, {
-        action: `Removing profile "${profile}"`,
+        action: `Removing profile "${shown}"`,
         yes: options.yes === true,
         globals,
       });
@@ -63,10 +69,10 @@ Examples:
     if (globals.json) {
       printJson({
         ok: true,
-        removed: profile,
+        removed: shown,
         profiles: updated,
       });
       return;
     }
-    log.success(`Profile "${profile}" removed.`);
+    log.success(`Profile "${shown}" removed.`);
   });

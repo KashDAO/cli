@@ -61,6 +61,7 @@ import {
 import { buildClient } from '../utils/client.js';
 import { readProfileState, updateAgentAccount } from '../utils/config-store.js';
 import { readGlobals } from '../utils/global-options.js';
+import { nextCommand } from '../utils/next-command.js';
 import { log, print, printJson, style } from '../utils/output.js';
 
 import type { AgentAccountSnapshot, SignupPending } from '../utils/agent-account-store.js';
@@ -260,7 +261,7 @@ Examples:
     log.warn(
       `The account secret is stored in ${config.accountFile} (0600); whoever holds it controls the account: back it up.`
     );
-    log.info('Next: kash account show (its deposit address), then fund it with USDC.');
+    log.info(`Next, see its deposit address and fund it with USDC: ${nextCommand('account show')}`);
   });
 
 /** `--accept-terms` is required and must be a real `YYYY-MM-DD` date. */
@@ -302,7 +303,7 @@ function assertProfileFree(stored: CliConfig, profile: string, envKey: boolean):
   if (stored.apiKey !== undefined && stored.signupId !== undefined) {
     throw new CliConfigurationError(
       `Profile "${profile}" already holds agent account ${stored.signupId} and its key.`,
-      'Use another --profile for a new account. To replace a lost key, run kash recover.'
+      `Use another --profile for a new account. To replace a lost key, run \`${nextCommand('recover --name <name>', { profile })}\`.`
     );
   }
 }

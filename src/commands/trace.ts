@@ -20,6 +20,7 @@ import { CliValidationError, toCliError } from '../errors.js';
 import { buildClient } from '../utils/client.js';
 import { formatDate } from '../utils/formatting.js';
 import { accountOption, actsForAccount, readGlobals } from '../utils/global-options.js';
+import { nextCommand } from '../utils/next-command.js';
 import { print, printJson, style } from '../utils/output.js';
 import { isUuid } from '../utils/uuid.js';
 
@@ -52,7 +53,7 @@ Notes:
     if (!isUuid(correlationId)) {
       throw new CliValidationError(
         '<correlationId> must be a UUID.',
-        'Get one from `kash trade status <id> --json | jq -r .correlationId`.',
+        `It is \`correlationId\` in the answer of \`${nextCommand('trade status <id> --json')}\`.`,
         'correlationId'
       );
     }
@@ -87,7 +88,7 @@ function renderHuman(trace: TraceResource): void {
       style.dim(
         `  (the trade is older than the ${String(trace.retention.windowDays)}-day event ` +
           'retention window: events past it have been deleted, so this timeline may be ' +
-          'incomplete. `kash trade status` still shows the trade.)'
+          `incomplete. \`${nextCommand('trade status <id>')}\` still shows the trade.)`
       )
     );
     print('');

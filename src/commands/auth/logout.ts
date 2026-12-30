@@ -11,7 +11,7 @@
 
 import { Command } from 'commander';
 
-import { clearConfigField, readConfig } from '../../utils/config-store.js';
+import { clearConfigField, readConfig, readProfileState } from '../../utils/config-store.js';
 import { readGlobals } from '../../utils/global-options.js';
 import { log, printJson } from '../../utils/output.js';
 
@@ -32,24 +32,27 @@ Examples:
       ...(globals.configPath === undefined ? {} : { configPath: globals.configPath }),
     };
     const before = await readConfig(scope);
-    await clearConfigField('apiKey', scope);
+    const { profile } = before;
+    // One profile, named once: the key is cleared where it was read.
+    const { stored } = await readProfileState({ profile, configPath: globals.configPath });
+    await clearConfigField('apiKey', { ...scope, profile });
 
     const envWillOverride = Boolean(process.env['KASH_API_KEY']);
 
     if (globals.json) {
       printJson({
         ok: true,
-        profile: before.profile,
-        cleared: Boolean(before.apiKey && before.sources.apiKey === 'file'),
+        profile,
+        cleared: stored.apiKey !== undefined,
         envOverride: envWillOverride,
       });
       return;
     }
 
-    if (before.apiKey === undefined) {
-      log.info(`No API key was stored for profile "${before.profile}".`);
+    if (stored.apiKey === undefined) {
+      log.info(`No API key was stored for profile "${profile}".`);
     } else {
-      log.success(`API key cleared from profile "${before.profile}".`);
+      log.success(`API key cleared from profile "${profile}".`);
     }
     if (before.accountSecret !== undefined) {
       log.info('The agent account secret stays in this profile; only the API key was removed.');

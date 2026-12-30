@@ -8,6 +8,7 @@ import { toCliError } from '../../errors.js';
 import { listProfiles } from '../../utils/config-store.js';
 import { createTable } from '../../utils/formatting.js';
 import { readGlobals } from '../../utils/global-options.js';
+import { nextCommand } from '../../utils/next-command.js';
 import { log, print, printJson, style } from '../../utils/output.js';
 
 export const profilesCommand = new Command('profiles')
@@ -25,6 +26,7 @@ Examples:
     let result;
     try {
       result = await listProfiles({
+        ...(globals.profile === undefined ? {} : { profile: globals.profile }),
         ...(globals.configPath === undefined ? {} : { configPath: globals.configPath }),
       });
     } catch (cause) {
@@ -38,7 +40,7 @@ Examples:
 
     if (result.profiles.length === 0) {
       log.info('No profiles configured.');
-      log.detail('Hint', "Run 'kash auth set-key' to create the default profile.");
+      log.detail('Hint', `Run \`${nextCommand('auth set-key')}\` to create the default profile.`);
       return;
     }
 

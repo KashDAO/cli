@@ -166,7 +166,8 @@ kash --profile agent account show
 kash --profile agent keys list
 kash --profile agent account events
 
-# Another key for another program (printed once), or rotate the profile's.
+# Another key for another program, saved in a private file the output names,
+# or rotate the profile's.
 kash --profile agent keys create --name "backtester" --scopes markets:read,markets:quote
 kash --profile agent keys create --name "rotated" --store
 
@@ -177,7 +178,7 @@ kash --profile agent keys revoke --self
 # Lost or leaked key: revoke every active key and store a new one.
 kash --profile agent recover --name "recovered"
 
-# A key that receives its webhooks (the signing secret is printed once).
+# A key that receives its webhooks (the signing secret is saved beside it).
 kash --profile agent keys create --name "listener" \
   --webhook-url https://agent.example.com/kash-hooks
 
@@ -197,6 +198,22 @@ kash --profile agent account rotate-secret
   operator's decision. A resumed sign-up keeps its secret, because the
   earlier request may have created the account, and says which
   `--accept-terms` to re-run with.
+- `keys create` never prints the key: whatever keeps the output, an AI
+  agent's chat included, would hold it. It saves the key in a new file,
+  mode 0600, and prints the file's path (`keyFile` with `--json`), the
+  key's id, name, prefix and scopes. By default the file is
+  `~/.kash/config.json.keys/<profile>-<name>.key`; `--out <path>` chooses
+  another. An existing file is never overwritten. Use it as
+  `kash --key-from file:<file> …`. `--show-key` prints the key
+  instead, and `--store` makes it the profile's key. Revoking a key does
+  not delete its file, and neither does `kash config reset` or
+  `kash config remove`.
+- `--show-key` and `--show-secret` need `--json` when `--quiet` is set:
+  `--quiet` alone would hide a value that cannot be shown again. The path of
+  a saved file is printed whatever `--quiet`, `--fields` or `--filter` say.
+- The file is created before the key is asked for, because the API returns
+  a key only once. If saving still fails, the error names the key's id:
+  revoke it with `kash keys revoke <keyId>` and run the command again.
 - `keys create` and `recover` store their `Idempotency-Key` before
   sending, so an interrupted run resumes when re-run. The API keeps that
   request record, not the key, for 24 hours, so a key issue left pending
@@ -208,13 +225,16 @@ kash --profile agent account rotate-secret
 - `recover` asks for confirmation; without a terminal, or with `--json` or
   `--quiet`, pass `--yes`.
 - An account holds at most 5 active keys (`CONFLICT` beyond that).
-- `--scopes` takes up to one of each scope a user key may hold.
+- `--scopes` takes up to nine scopes with `@kashdao/sdk` 0.7.0.
   `withdrawals:write` (move the account's USDC out) is issued only when
-  named: keep a key that holds it as close as the account secret. A key made
-  here has no IP allowlist.
+  named: keep a key that holds it as close as the account secret. A key
+  made here has no IP allowlist.
 - `--webhook-url` on `keys create` and `recover` delivers the key's
-  webhooks (withdrawals, security events) to that HTTPS URL. The signing
-  secret is printed once, in that answer.
+  webhooks (withdrawals, security events) to that HTTPS URL. The
+  signing secret is saved in a private file too, which the output names
+  (`webhookSecretFile` with `--json`) and
+  `kash webhooks verify --secret-file` reads. `--show-secret` prints it
+  instead, and so does `--show-key` on `keys create`.
 - `account rotate-secret` generates the new secret, stores it in the
   account file before sending, and makes it the profile's secret once the
   API confirms and the new secret has opened the account. In any doubt it
@@ -324,6 +344,7 @@ kash config use staging
 kash config profiles
 # {
 #   "current": "staging",
+#   "source": "file",
 #   "profiles": ["ci", "prod", "staging"]
 # }
 
@@ -333,7 +354,7 @@ kash --profile prod markets list
 # Override via environment for a sub-shell
 KASH_PROFILE=ci kash trade list
 
-# Remove a profile (refuses to remove the active one)
+# Remove a profile (refuses the one last chosen and the one KASH_PROFILE selects)
 kash config remove staging
 ```
 
@@ -450,13 +471,14 @@ API's own problem code, present when the failure is an API answer and absent
 for one the API never answered (network, timeout, invalid CLI input). Several
 API codes share one `code`: `WITHDRAWALS_HELD`, `DAILY_LIMIT_EXCEEDED` and
 `INSUFFICIENT_BALANCE` are all `CONFLICT`, so branch on `apiCode` to tell them
-apart. `kash explain <apiCode>` prints the API's page for it.
+apart. `kash explain <apiCode>` prints the API's page for it, when this version
+has one.
 
 A `403` is `INSUFFICIENT_SCOPE` only when the key lacks a scope. Any other
 refusal (the caller's location, the key's IP allowlist, a suspended account,
 a feature not yet open to the account) is `FORBIDDEN`, with the reason in
-`apiCode` and an action that runs `kash explain <apiCode>`; another key will
-not fix it.
+`apiCode` and, when this version has a page for that code, an action that runs
+`kash explain <apiCode>`; another key will not fix it.
 
 Fetch the formal Zod-derived JSON Schema with:
 
@@ -649,9 +671,11 @@ if (!result.valid) {
 }
 ```
 
-Rotate the signing secret with `kash webhooks rotate-secret` (the new
-plaintext is shown ONCE — capture it). For 7 days each delivery carries a
-signature made with each secret, so the old one keeps verifying. See
+Rotate the signing secret with `kash webhooks rotate-secret`. It saves the
+new one in a new private file (mode 0600) and prints the path; `--out <path>`
+chooses the file and `--show-secret` prints the secret instead. For 7 days
+each delivery carries a signature made with each secret, so the old one
+keeps verifying. See
 [`examples/webhook-receiver.ts`](./examples/webhook-receiver.ts) for a
 production-shaped Fastify receiver.
 
@@ -664,8 +688,12 @@ production-shaped Fastify receiver.
 | Field        | Type      | Default                   | Notes                                           |
 | ------------ | --------- | ------------------------- | ----------------------------------------------- |
 | `apiKey`     | `string?` | unset                     | Must start with `kash_`. Stored at mode `0600`. |
-| `baseUrl`    | `string?` | `https://api.kash.bot/v1` | Validated as a URL.                             |
+| `baseUrl`    | `string?` | `https://api.kash.bot/v1` | Validated as a URL. See the note below.         |
 | `apiVersion` | `string?` | `2026-08-19`              | Public-API version pin (`YYYY-MM-DD`).          |
+
+A live key is never sent to the staging API, nor a test key to production:
+the command stops with `CONFIGURATION` and says which setting to change. Any
+other address, a mirror or a local mock, takes either key.
 
 ### Environment variables (override file)
 
@@ -709,6 +737,25 @@ For each field, highest precedence first:
 2. Active profile in `~/.kash/config.json`.
 3. Built-in default.
 
+`--key-from <source>` names the only source of the API key for one command,
+whatever else is set. The command stops, and sends nothing, when that source
+holds no key.
+
+- `profile`: the key stored in the profile, at the profile's own address.
+  `KASH_BASE_URL` is ignored, so it cannot send the key to another host.
+  `--base-url` still applies.
+- `env`: the key in `KASH_API_KEY`.
+- `file:<path>`: the key in a file, as `kash keys create` saves it. Write the
+  path in full, because a shell does not expand `~` after `file:`.
+
+The commands the CLI prints for you to run carry it, so they act on the same
+key as the run that printed them. When `profile` made a run ignore
+`KASH_BASE_URL`, they name the address it used as `--base-url` instead.
+
+It takes no key as its value. `kash setup` and `kash auth set-key`, which
+store a key, and `kash with-retry`, whose command takes the flag itself,
+refuse it.
+
 For the active profile name itself:
 
 1. Explicit `--profile <name>` flag.
@@ -724,20 +771,21 @@ For the config file path itself:
 
 ### Operational flags
 
-| Flag                | Purpose                                                                                                                                                                                                 |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--profile <name>`  | Pick a stored credential profile.                                                                                                                                                                       |
-| `--config <path>`   | Override `~/.kash/config.json` location.                                                                                                                                                                |
-| `--debug`           | Stream SDK request/response/retry/error traces to stderr. With `--json` becomes NDJSON.                                                                                                                 |
-| `--base-url <url>`  | Override API base URL (staging tests, CI matrix builds).                                                                                                                                                |
-| `--max-retries <n>` | Override SDK retry budget (0-10).                                                                                                                                                                       |
-| `--timeout-ms <n>`  | Override SDK request timeout.                                                                                                                                                                           |
-| `--json`            | Emit machine-readable JSON instead of human-formatted output.                                                                                                                                           |
-| `--fields <list>`   | Project comma-separated dot-paths on `--json`/`--ndjson` output (e.g. `id,outcomes.label`). See [Field projection](#field-projection).                                                                  |
-| `--filter <expr>`   | Boolean predicate on `--json`/`--ndjson` entries (e.g. `'status==ACTIVE && outcomeCount>2'`). See [Filter DSL](#filter-dsl).                                                                            |
-| `--quiet`           | Suppress spinners, progress, and informational logs.                                                                                                                                                    |
-| `--account <id>`    | Partner keys: the partner account (UUID) to act for, sent as `Kash-Account`. Taken by `trade`, `portfolio`, `balance`, `redeem`, `trace`, `conversations` and `requests`; any other command refuses it. |
-| `--no-color`        | Disable ANSI escapes (also honors `NO_COLOR`).                                                                                                                                                          |
+| Flag                  | Purpose                                                                                                                                                                                                 |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--profile <name>`    | Pick a stored credential profile.                                                                                                                                                                       |
+| `--config <path>`     | Override `~/.kash/config.json` location.                                                                                                                                                                |
+| `--key-from <source>` | Send only the key of this source: `profile`, `env` or `file:<path>`. See [Resolution order](#resolution-order).                                                                                         |
+| `--debug`             | Stream SDK request/response/retry/error traces to stderr. With `--json` becomes NDJSON.                                                                                                                 |
+| `--base-url <url>`    | Override API base URL (staging tests, CI matrix builds).                                                                                                                                                |
+| `--max-retries <n>`   | Override SDK retry budget (0-10).                                                                                                                                                                       |
+| `--timeout-ms <n>`    | Override SDK request timeout.                                                                                                                                                                           |
+| `--json`              | Emit machine-readable JSON instead of human-formatted output.                                                                                                                                           |
+| `--fields <list>`     | Project comma-separated dot-paths on `--json`/`--ndjson` output (e.g. `id,outcomes.label`). See [Field projection](#field-projection).                                                                  |
+| `--filter <expr>`     | Boolean predicate on `--json`/`--ndjson` entries (e.g. `'status==ACTIVE && outcomeCount>2'`). See [Filter DSL](#filter-dsl).                                                                            |
+| `--quiet`             | Suppress spinners, progress, and informational logs.                                                                                                                                                    |
+| `--account <id>`      | Partner keys: the partner account (UUID) to act for, sent as `Kash-Account`. Taken by `trade`, `portfolio`, `balance`, `redeem`, `trace`, `conversations` and `requests`; any other command refuses it. |
+| `--no-color`          | Disable ANSI escapes (also honors `NO_COLOR`).                                                                                                                                                          |
 
 ### Field projection
 
@@ -853,6 +901,12 @@ without warning. Anything that does will:
 2. Continue to work for at least one minor version.
 3. Emit a stderr warning when used (humans only; agents using `--json` see
    no functional change until the major bump).
+
+**The one exception is security.** When keeping the old behaviour would go on
+exposing a key, a secret or funds, it changes in the next minor version
+without that notice. The `CHANGELOG.md` entry says so and names the way to get
+the old output, if there is one. 0.6.0 did this when it stopped printing new
+keys and signing secrets.
 
 ---
 

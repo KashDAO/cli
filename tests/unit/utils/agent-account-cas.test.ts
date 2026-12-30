@@ -347,6 +347,7 @@ const GUARDED: Record<string, { readonly file: string; readonly callers: readonl
       'utils/config-file.ts :: refuseInlineAgentAccount',
       'utils/config-store.ts :: agentAccountEntries',
       'utils/config-store.ts :: readConfig',
+      'utils/config-store.ts :: profileExists',
     ],
   },
   agentAccountDir: {

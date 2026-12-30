@@ -35,6 +35,7 @@ import { formatAddress, formatUsdcAtomicExact } from '../utils/formatting.js';
 import { parsePositiveInt, readGlobals } from '../utils/global-options.js';
 import { withIdempotencyOptions, type IdempotencyFlags } from '../utils/idempotency.js';
 import { prepareMoneyRequest } from '../utils/money-request.js';
+import { nextCommand } from '../utils/next-command.js';
 import { isQuiet, log, print, printJson, style } from '../utils/output.js';
 import { decimalToAtomicUsdc, USDC_DECIMAL_REGEX } from '../utils/trade-input.js';
 import { quoteRefusalError, withdrawalError } from '../withdrawal-refusals.js';
@@ -98,7 +99,7 @@ Examples:
     const request = prepareMoneyRequest(cmd, {
       subject: 'the withdrawal',
       done: 'made',
-      check: 'kash withdrawals list',
+      check: ['withdrawals', 'list'],
       flags: options,
     });
     const { idempotencyKey } = request;
@@ -179,7 +180,7 @@ Examples:
         });
       } catch (cause) {
         const id = withdrawal.withdrawalId;
-        throw request.notFinished(cause, { id, command: `kash withdrawals get ${id}` });
+        throw request.notFinished(cause, { id, command: nextCommand(['withdrawals', 'get', id]) });
       } finally {
         spinner?.stop();
       }
@@ -252,13 +253,13 @@ function renderRepeatQuote(quote: WithdrawalQuote | null, unavailable: string | 
     print('');
     return;
   }
-  const usdc = formatUsdcAtomicExact;
-  const cost = BigInt(quote.maxNetworkFeeAtomic ?? 0) + BigInt(quote.maxBridgeCostAtomic ?? 0);
+  const usdc = (atomic: string | null): string =>
+    atomic === null ? 'not known' : formatUsdcAtomicExact(atomic);
+  const { maxNetworkFeeAtomic: fee, maxBridgeCostAtomic: bridge } = quote;
+  const cost = fee === null || bridge === null ? null : (BigInt(fee) + BigInt(bridge)).toString();
   print('  If this makes a new withdrawal (a repeat keeps the figures of the first):');
-  print(`  ${style.dim('Fees at most    ')} ${usdc(cost.toString())}`);
-  print(
-    `  ${style.dim('Arrives at least')} ${quote.minimumDeliveredAtomic === null ? 'n/a' : usdc(quote.minimumDeliveredAtomic)}`
-  );
+  print(`  ${style.dim('Fees at most    ')} ${usdc(cost)}`);
+  print(`  ${style.dim('Arrives at least')} ${usdc(quote.minimumDeliveredAtomic)}`);
   if (quote.refusal !== null) {
     print(`  Kash would refuse a new withdrawal now: ${quote.refusal.detail}`);
   }
@@ -279,7 +280,7 @@ function renderOutcome(withdrawal: WithdrawalResource): void {
     }
   } else {
     log.success(`Withdrawal ${id} accepted (${withdrawal.status}).`);
-    log.info(`Follow it with kash withdrawals get ${id}.`);
+    log.info(`Follow it with: ${nextCommand(['withdrawals', 'get', id])}`);
   }
   if (withdrawal.transactionHash !== null) {
     print(`  ${style.dim('Transaction')} ${withdrawal.transactionHash}`);

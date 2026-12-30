@@ -49,7 +49,10 @@
  * one as `never`. So two `kash` processes never write over what the other
  * one just stored.
  *
- * Resolution order (highest precedence first):
+ * Resolution order (highest precedence first). `--key-from`
+ * (`key-source.ts`) names the only source of the key instead, and with
+ * `profile` the address is the profile's own too: `KASH_BASE_URL` could
+ * otherwise send a stored key to a host it was never stored for.
  *
  *   1. Environment variables: `KASH_API_KEY`, `KASH_BASE_URL`,
  *      `KASH_API_VERSION`. Always win.
@@ -76,7 +79,7 @@ import { isDeepStrictEqual } from 'node:util';
 
 import { inferBaseUrlFromApiKey, PRODUCTION_BASE_URL, SDK_API_VERSION } from '@kashdao/sdk';
 
-import { CliConfigurationError, CliError } from '../errors.js';
+import { CliConfigurationError, CliError, CliValidationError } from '../errors.js';
 
 import {
   AGENT_ACCOUNT_FIELDS,
@@ -119,8 +122,11 @@ import {
   type StoredProfile,
 } from './config-file.js';
 import { withFileLock } from './file-lock.js';
+import { readKeyFile, type KeySource } from './key-source.js';
+import { nextCommand } from './next-command.js';
 import { errorCode } from './physical-path.js';
-import { profileNameSchema } from './profile-name.js';
+import { isProfileName, profileNameSchema } from './profile-name.js';
+import { isCredentialName } from './scrub.js';
 
 /** Filesystem layout for the config — exposed for tests to override `home`. */
 export type ConfigPaths = {
@@ -185,7 +191,8 @@ export type ResolvedConfig = {
   readonly profile: string;
   /** Where each non-default value came from — useful for `kash config show`. */
   readonly sources: {
-    readonly apiKey: 'env' | 'file' | 'unset';
+    /** `file` is the config file; `key-file` the one `--key-from` names. */
+    readonly apiKey: 'env' | 'file' | 'key-file' | 'unset';
     readonly baseUrl: 'env' | 'file' | 'inferred' | 'default';
     readonly apiVersion: 'env' | 'file' | 'default';
     readonly profile: 'flag' | 'env' | 'file' | 'default';
@@ -197,6 +204,8 @@ export type ReadConfigOptions = {
   readonly profile?: string;
   /** Override the config file path; takes precedence over `KASH_CONFIG`. */
   readonly configPath?: string;
+  /** The only source the API key may come from (`--key-from`). */
+  readonly keyFrom?: KeySource | undefined;
 };
 
 /**
@@ -206,13 +215,15 @@ export type ReadConfigOptions = {
 export async function readConfig(opts: ReadConfigOptions = {}): Promise<ResolvedConfig> {
   const paths = resolveConfigPathsForOverride(opts.configPath);
   const file = await readFileConfig(paths);
-  const { name, source } = pickProfileName(file, opts.profile);
+  const { name, source } = activeProfile(paths, file, opts.profile);
   const account = await readAgentAccountRecord(paths.file, name);
   warnOnUnknownProfile(file, name, source, hasAgentAccountState(account.state));
   return mergeWithEnv(file.profiles[name] ?? {}, account, {
     profile: name,
     profileSource: source,
     accountFile: agentAccountFile(paths.file, name),
+    keyFrom: opts.keyFrom,
+    fileKey: await readKeyFile(opts.keyFrom),
   });
 }
 
@@ -234,9 +245,9 @@ export async function readProfileState(opts: {
   readonly profile: string;
   readonly configPath?: string | undefined;
 }): Promise<ProfileState> {
-  profileNameSchema.parse(opts.profile);
   const paths = resolveConfigPathsForOverride(opts.configPath);
   const file = await readFileConfig(paths);
+  validateProfileName(opts.profile, 'the command', profileExists(paths, file, opts.profile));
   const account = await readAgentAccountRecord(paths.file, opts.profile);
   return {
     stored: cliConfigSchema.parse({ ...(file.profiles[opts.profile] ?? {}), ...account.state }),
@@ -245,8 +256,10 @@ export async function readProfileState(opts: {
 }
 
 /**
- * Compute the active profile name. Order: explicit flag > env >
- * file's `currentProfile` (when present) > built-in `'default'`.
+ * The profile a command acts on: explicit flag > `KASH_PROFILE` > file's
+ * `currentProfile` (when present) > built-in `'default'`. Every read and
+ * every write of "the active profile" resolves here, so no command can read
+ * one profile and change another.
  *
  * Crucially, when the file persists `currentProfile: "default"`
  * (e.g. after `kash config use default`), source is `'file'` — not
@@ -254,17 +267,18 @@ export async function readProfileState(opts: {
  * "why is my profile X?" need to know it came from a write, not a
  * fallback.
  */
-function pickProfileName(
+function activeProfile(
+  paths: ConfigPaths,
   file: StoredFile,
   flagOverride: string | undefined
 ): { name: string; source: 'flag' | 'env' | 'file' | 'default' } {
   if (flagOverride !== undefined) {
-    validateProfileName(flagOverride, '--profile flag');
+    validateProfileName(flagOverride, '--profile flag', profileExists(paths, file, flagOverride));
     return { name: flagOverride, source: 'flag' };
   }
   const env = process.env['KASH_PROFILE'];
   if (env !== undefined && env.length > 0) {
-    validateProfileName(env, 'KASH_PROFILE environment variable');
+    validateProfileName(env, 'KASH_PROFILE environment variable', profileExists(paths, file, env));
     return { name: env, source: 'env' };
   }
   if (file.currentProfile !== undefined) {
@@ -273,13 +287,47 @@ function pickProfileName(
   return { name: DEFAULT_PROFILE, source: 'default' };
 }
 
+/** Whether a profile of this name is stored: its fields, its account, or as the one last chosen. */
+function profileExists(paths: ConfigPaths, file: StoredFile, name: string): boolean {
+  return (
+    Object.hasOwn(file.profiles, name) ||
+    file.currentProfile === name ||
+    (isProfileName(name) && existsSync(agentAccountFile(paths.file, name)))
+  );
+}
+
 /**
  * Wrap `profileNameSchema.parse` so a malformed value surfaces as a
  * typed `CliConfigurationError` with a `check_input`-friendly
  * suggestion, instead of a raw `ZodError` that the top-level
  * boundary maps to `UNEXPECTED`.
  */
-function validateProfileName(value: string, source: string): void {
+export function validateProfileName(value: string, source: string, exists: boolean): void {
+  if (isCredentialName(value, exists)) {
+    // Not repeated, and never stored: a key pasted where a name goes.
+    throw new CliConfigurationError(
+      `Profile name from ${source} is a key or a secret, or has the shape of one.`,
+      `Choose a short name for the profile. Store its key with \`${nextCommand('auth set-key', { profile: '<name>' })}\`.`
+    );
+  }
+  validateNameShape(value, source);
+}
+
+/** The error for a profile no stored one is called. `more` follows the known names. */
+export function unknownProfileError(
+  name: string,
+  known: readonly string[],
+  more = ''
+): CliValidationError {
+  const names = known.length === 0 ? '(none yet)' : known.join(', ');
+  return new CliValidationError(
+    `Profile "${name}" does not exist.`,
+    `Known profiles: ${names}.${more}`,
+    'profile'
+  );
+}
+
+function validateNameShape(value: string, source: string): void {
   const result = profileNameSchema.safeParse(value);
   if (!result.success) {
     const issue = result.error.issues[0];
@@ -340,10 +388,17 @@ function mergeWithEnv(
     readonly profile: string;
     readonly profileSource: 'flag' | 'env' | 'file' | 'default';
     readonly accountFile: string;
+    readonly keyFrom: KeySource | undefined;
+    /** The key in the file `keyFrom` names. */
+    readonly fileKey: string | undefined;
   }
 ): ResolvedConfig {
-  const envApiKey = process.env['KASH_API_KEY'];
-  const envBaseUrl = process.env['KASH_BASE_URL'];
+  const { keyFrom, fileKey } = meta;
+  // Each source is left out when `--key-from` names another one.
+  const envApiKey =
+    keyFrom === undefined || keyFrom === 'env' ? process.env['KASH_API_KEY'] : undefined;
+  const profileKey = keyFrom === undefined || keyFrom === 'profile' ? profile.apiKey : undefined;
+  const envBaseUrl = keyFrom === 'profile' ? undefined : process.env['KASH_BASE_URL'];
   const envApiVersionRaw = process.env['KASH_API_VERSION'];
 
   let envApiVersion: string | undefined;
@@ -357,9 +412,9 @@ function mergeWithEnv(
     envApiVersion = envApiVersionRaw;
   }
 
-  const apiKey = envApiKey ?? profile.apiKey;
+  const apiKey = fileKey ?? envApiKey ?? profileKey;
   // Resolution order for `baseUrl`:
-  //   1. KASH_BASE_URL env var       — always wins
+  //   1. KASH_BASE_URL env var       — always wins, but with `--key-from profile`
   //   2. profile.baseUrl             — explicit profile config
   //   3. inferred from apiKey prefix — kash_test_* → staging, kash_live_* → production
   //   4. DEFAULTS.baseUrl            — production (final fallback)
@@ -386,7 +441,7 @@ function mergeWithEnv(
     accountGeneration: generation,
     profile: meta.profile,
     sources: {
-      apiKey: envApiKey ? 'env' : profile.apiKey ? 'file' : 'unset',
+      apiKey: fileKey ? 'key-file' : envApiKey ? 'env' : profileKey ? 'file' : 'unset',
       baseUrl: envBaseUrl
         ? 'env'
         : profile.baseUrl
@@ -429,7 +484,7 @@ export function agentAccountView(profile: AgentAccountFields): AgentAccountView 
 }
 
 export type WriteConfigOptions = {
-  /** Profile to write to. Defaults to the current active profile. */
+  /** Profile to write to. Defaults to the active one ({@link activeProfile}). */
   readonly profile?: string;
   /** Override the config file path. */
   readonly configPath?: string;
@@ -441,7 +496,7 @@ export type WriteConfigOptions = {
  * "wrote to profile X" message instead of guessing — important for
  * the JSON contract that `kash auth set-key --json` ships, since
  * `--profile` may be unset and we want to report the actually-written
- * profile (which falls back to the file's `currentProfile`).
+ * profile.
  */
 export type UpdateConfigResult = {
   readonly profile: string;
@@ -477,8 +532,7 @@ export class ConfigChangedError extends CliError {
       {
         code: 'CONFLICT',
         recoverable: true,
-        suggestion:
-          'Check the profile with `kash config show` (and `kash config profiles`), then re-run the command if it still applies.',
+        suggestion: `Check the profile with \`${nextCommand('config show')}\` (and \`${nextCommand('config profiles')}\`), then re-run the command if it still applies.`,
         actionsOverride: [],
       }
     );
@@ -663,8 +717,7 @@ async function mutateProfile(
   const paths = resolveConfigPathsForOverride(opts.configPath);
   return await withFileLock(paths.dir, paths.file, async () => {
     const file = await readFileConfig(paths);
-    const profileName = opts.profile ?? file.currentProfile ?? DEFAULT_PROFILE;
-    profileNameSchema.parse(profileName);
+    const { name: profileName } = activeProfile(paths, file, opts.profile);
     return await withAgentAccountLock(paths.file, profileName, async (record) => {
       const account = record.state;
       const storedProfile = file.profiles[profileName];
@@ -777,14 +830,18 @@ function sameAgentAccounts(
   return isDeepStrictEqual(key(a), key(b));
 }
 
-/** List every profile name present in the config file or holding an agent account. */
-export async function listProfiles(
-  opts: { configPath?: string } = {}
-): Promise<{ readonly current: string; readonly profiles: readonly string[] }> {
+/** The active profile and what chose it, and every profile name in the config file or holding an agent account. */
+export async function listProfiles(opts: ReadConfigOptions = {}): Promise<{
+  readonly current: string;
+  readonly source: ResolvedConfig['sources']['profile'];
+  readonly profiles: readonly string[];
+}> {
   const paths = resolveConfigPathsForOverride(opts.configPath);
   const file = await readFileConfig(paths);
+  const { name: current, source } = activeProfile(paths, file, opts.profile);
   return {
-    current: file.currentProfile ?? DEFAULT_PROFILE,
+    current,
+    source,
     profiles: await allProfileNames(paths, file),
   };
 }
@@ -794,10 +851,10 @@ export async function setCurrentProfile(
   name: string,
   opts: { configPath?: string } = {}
 ): Promise<{ readonly currentProfile: string; readonly profiles: readonly string[] }> {
-  profileNameSchema.parse(name);
   const paths = resolveConfigPathsForOverride(opts.configPath);
   return await withFileLock(paths.dir, paths.file, async () => {
     const file = await readFileConfig(paths);
+    validateProfileName(name, 'the command line', profileExists(paths, file, name));
     const updated: StoredFile = { ...file, currentProfile: name };
     await writeFileConfig(paths, updated);
     return { currentProfile: name, profiles: await allProfileNames(paths, updated) };
@@ -806,7 +863,7 @@ export async function setCurrentProfile(
 
 /**
  * Remove a named profile and its agent account. Refuses to remove the
- * active one. Returns the profiles left. The caller confirms the loss of
+ * profile last chosen and the one `KASH_PROFILE` selects. Returns the profiles left. The caller confirms the loss of
  * an account secret first (`secret-guard.ts`).
  *
  * `expect` is the profile's account file as the caller confirmed it
@@ -818,7 +875,7 @@ export async function deleteProfile(
   name: string,
   opts: { readonly configPath?: string; readonly expect: AgentAccountEntry | undefined }
 ): Promise<readonly string[]> {
-  profileNameSchema.parse(name);
+  validateNameShape(name, 'the command line');
   const paths = resolveConfigPathsForOverride(opts.configPath);
   return await withFileLock(paths.dir, paths.file, async () => {
     const found = (await agentAccountEntries(paths)).filter((entry) => entry.profile === name);
@@ -826,10 +883,20 @@ export async function deleteProfile(
       throw new ConfigChangedError(`The agent account of profile "${name}"`);
     }
     const file = await readFileConfig(paths);
+    if (!profileExists(paths, file, name)) {
+      validateProfileName(name, 'the command line', false);
+      throw unknownProfileError(name, await allProfileNames(paths, file));
+    }
     if (file.currentProfile === name) {
       throw new CliConfigurationError(
         `Cannot delete the active profile "${name}".`,
-        'Switch to another profile first with `kash config use <name>`.'
+        `Switch to another profile first with \`${nextCommand('config use <name>')}\`.`
+      );
+    }
+    if (activeProfile(paths, file, undefined).name === name) {
+      throw new CliConfigurationError(
+        `Cannot delete the active profile "${name}": KASH_PROFILE selects it.`,
+        'Unset KASH_PROFILE, or set it to another profile, first.'
       );
     }
     const updated: StoredFile =

@@ -9,8 +9,8 @@
  *
  *   1. **Output controls** — `--json`, `--quiet`, `--no-color`, `--debug`.
  *      Drive how output and traces are rendered.
- *   2. **Config selection** — `--profile`, `--config`. Decide which
- *      credentials get loaded.
+ *   2. **Config selection** — `--profile`, `--config`, `--key-from`. Decide
+ *      which credentials get loaded.
  *   3. **SDK overrides** — `--base-url`, `--max-retries`, `--timeout-ms`.
  *      Per-invocation overrides for the SDK config; useful for CI
  *      matrix builds and ad-hoc staging tests.
@@ -23,6 +23,7 @@ import { CliValidationError } from '../errors.js';
 
 import { parseFieldsList } from './fields.js';
 import { parseFilter, type FilterAst } from './filter.js';
+import { parseKeySource, type KeySource } from './key-source.js';
 import { isUuid } from './uuid.js';
 
 import type { Command } from 'commander';
@@ -40,6 +41,8 @@ export type GlobalOptions = {
   readonly profile: string | undefined;
   /** `--config <path>` — explicit config file path; overrides default + env. */
   readonly configPath: string | undefined;
+  /** `--key-from <source>` — the one key this invocation may send (`key-source.ts`). */
+  readonly keyFrom: KeySource | undefined;
   /** `--base-url <url>` — override the API base URL for this invocation. */
   readonly baseUrl: string | undefined;
   /** `--max-retries <n>` — override SDK retry budget for this invocation. */
@@ -85,6 +88,7 @@ type RawGlobalOptions = {
   debug?: boolean;
   profile?: string;
   config?: string;
+  keyFrom?: string;
   baseUrl?: string;
   maxRetries?: string;
   timeoutMs?: string;
@@ -113,6 +117,7 @@ export function readGlobals(cmd: Command): GlobalOptions {
     debug: opts.debug === true || isTruthyEnv(process.env['KASH_DEBUG']),
     profile: opts.profile,
     configPath: opts.config,
+    keyFrom: opts.keyFrom === undefined ? undefined : parseKeySource(opts.keyFrom),
     baseUrl: opts.baseUrl === undefined ? undefined : parseUrl(opts.baseUrl, 'base-url'),
     maxRetries:
       opts.maxRetries === undefined
@@ -175,6 +180,25 @@ export function assertAccountApplies(actionCommand: Command, globals: GlobalOpti
     `--account does not apply to \`kash ${commandPath(actionCommand)}\`.`,
     'Only commands that act for an account take it: trade, portfolio, balance, redeem, trace, conversations and requests. Remove --account.',
     'account'
+  );
+}
+
+/**
+ * Commands that would use another key than `--key-from` names: two store a
+ * key they are given, and one starts a command with flags of its own.
+ */
+const IGNORES_KEY_FROM: ReadonlySet<string> = new Set(['auth set-key', 'setup', 'with-retry']);
+
+/** Refuse `--key-from` where it would change nothing, as {@link assertAccountApplies} does. */
+export function assertKeyFromApplies(actionCommand: Command, globals: GlobalOptions): void {
+  const path = commandPath(actionCommand);
+  if (globals.keyFrom === undefined || !IGNORES_KEY_FROM.has(path)) return;
+  throw new CliValidationError(
+    `--key-from does not apply to \`kash ${path}\`.`,
+    path === 'with-retry'
+      ? 'Put it on the command after --, which sends the key.'
+      : 'This command stores the key it is given. Remove --key-from.',
+    'key-from'
   );
 }
 

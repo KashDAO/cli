@@ -23,6 +23,7 @@ import {
   withIdempotencyOptions,
   type IdempotencyFlags,
 } from '../../utils/idempotency.js';
+import { nextCommand } from '../../utils/next-command.js';
 import { isQuiet, log, print, printJson, style } from '../../utils/output.js';
 
 import { hintDraft, renderTurns, toConversationCliError } from './shared.js';
@@ -106,7 +107,9 @@ Examples:
       }
       log.success(`Message ${message.id} sent${idempotentReplay ? ' (idempotent replay)' : ''}.`);
       print(`  ${style.dim('Idem. key  ')} ${idempotencyKey}`);
-      log.info(`Read the reply with: kash conversations messages ${conversationId}`);
+      log.info(
+        `Read the reply with: ${nextCommand(['conversations', 'messages', conversationId])}`
+      );
       return;
     }
 
@@ -121,7 +124,7 @@ Examples:
     } catch (cause) {
       // The message was sent: say how to resume rather than lose it.
       log.warn(
-        `Message ${message.id} was sent, but no reply was read. Resume with: kash conversations messages ${conversationId}`
+        `Message ${message.id} was sent, but no reply was read. Resume with: ${nextCommand(['conversations', 'messages', conversationId])}`
       );
       throw toConversationCliError(cause, conversationId);
     }

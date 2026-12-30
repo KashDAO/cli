@@ -5,7 +5,7 @@
  * guided flow:
  *   1. Open the dashboard URL so the user can issue an API key.
  *   2. Paste the key (validated for the `kash_` prefix).
- *   3. Pick a profile name (defaults to `default`).
+ *   3. Pick a profile name (defaults to the active profile).
  *   4. Verify connectivity via `kash health`.
  *   5. Optionally install shell completion.
  *
@@ -22,10 +22,14 @@
 
 import { Command } from 'commander';
 
-import { causeMessage, CliError, toCliError } from '../errors.js';
+import { causeMessage, CliError, CliValidationError, toCliError } from '../errors.js';
+import { hasAgentAccountState } from '../utils/agent-account-store.js';
 import { readGlobals } from '../utils/global-options.js';
+import { assertKeyMatchesHost } from '../utils/key-environment.js';
+import { nextCommand } from '../utils/next-command.js';
 import { log, print, printJson, style } from '../utils/output.js';
 
+import type { CliConfig } from '../utils/config-file.js';
 import type { GlobalOptions } from '../utils/global-options.js';
 
 // Keys are issued self-service in the Kash app. The key selects the API
@@ -70,7 +74,10 @@ type SetupResult = {
 export const setupCommand = new Command('setup')
   .description('Interactive first-run wizard: configure an API key, verify, install completion.')
   .option('-y, --yes', 'accept all defaults and skip optional prompts (non-interactive)')
-  .option('--api-key <key>', 'the key itself (avoid: shell history and process lists keep it; use KASH_API_KEY)')
+  .option(
+    '--api-key <key>',
+    'the key itself (avoid: shell history and process lists keep it; use KASH_API_KEY)'
+  )
   .addHelpText(
     'after',
     `
@@ -85,8 +92,9 @@ Notes:
     completion install). Give it the key in KASH_API_KEY, set by your
     secret store.
   - --api-key puts the key in shell history and process lists: avoid it.
-  - Use the top-level --profile flag (\`kash --profile <name> setup\`)
-    to write to a named profile non-interactively.
+  - Without --profile or KASH_PROFILE, --yes writes the profile last chosen
+    (\`default\` at first), and refuses when that would replace another key
+    or put a key in an agent account's profile. Name the profile to go on.
 `
   )
   .action(async (options: SetupOptions, cmd: Command) => {
@@ -105,12 +113,15 @@ Notes:
 async function runSetup(options: SetupOptions, globals: GlobalOptions): Promise<SetupResult> {
   const jsonMode = globals.json;
   // Lazy imports — see file header.
-  const [{ confirm, input, password }, { updateConfig, setCurrentProfile }, { buildClient }] =
-    await Promise.all([
-      import('@inquirer/prompts'),
-      import('../utils/config-store.js'),
-      import('../utils/client.js'),
-    ]);
+  const [
+    { confirm, input, password },
+    { listProfiles, readProfileState, setCurrentProfile, updateConfig },
+    { buildClient },
+  ] = await Promise.all([
+    import('@inquirer/prompts'),
+    import('../utils/config-store.js'),
+    import('../utils/client.js'),
+  ]);
 
   if (!jsonMode) {
     print('');
@@ -132,7 +143,7 @@ async function runSetup(options: SetupOptions, globals: GlobalOptions): Promise<
     throw new CliError('Cannot run --yes without an API key.', {
       code: 'INVALID_INPUT',
       recoverable: true,
-      suggestion: `Pass --api-key <kash_…>, set KASH_API_KEY, or run \`kash setup\` without --yes. ${KEY_REQUEST_INSTRUCTIONS}`,
+      suggestion: `Pass --api-key <kash_…>, set KASH_API_KEY, or run \`${nextCommand('setup')}\` without --yes. ${KEY_REQUEST_INSTRUCTIONS}`,
     });
   } else {
     if (!jsonMode) {
@@ -156,18 +167,26 @@ async function runSetup(options: SetupOptions, globals: GlobalOptions): Promise<
     apiKey = apiKey.trim();
   }
 
-  // Resolve the profile name. Precedence: top-level --profile flag →
-  // interactive prompt → 'default'. We deliberately reuse the global
-  // flag rather than declaring our own to avoid two profile flags
-  // with subtly different semantics.
+  // Resolve the profile name: the top-level --profile flag, or the
+  // prompt, which offers the profile every other command would use. We
+  // deliberately reuse the global flag rather than declaring our own to
+  // avoid two profile flags with subtly different semantics.
+  const configPathOpt = globals.configPath === undefined ? {} : { configPath: globals.configPath };
   let profile = globals.profile;
-  if (profile === undefined && !options.yes) {
-    profile = await input({
-      message: 'Profile name:',
-      default: 'default',
-    });
+  let named = true;
+  if (profile === undefined) {
+    const { current, source } = await listProfiles(configPathOpt);
+    named = !options.yes || source === 'env';
+    profile = options.yes ? current : await input({ message: 'Profile name:', default: current });
   }
-  profile = (profile ?? 'default').trim();
+  profile = profile.trim();
+
+  // Before anything is stored or sent: the key is not lost over one nobody
+  // named, and does not go to the other environment's API.
+  const { stored } = await readProfileState({ profile, ...configPathOpt });
+  if (!named) assertReplacesNothing(stored, profile, apiKey);
+  const baseUrl = globals.baseUrl ?? process.env['KASH_BASE_URL'] ?? stored.baseUrl;
+  if (baseUrl !== undefined) assertKeyMatchesHost(apiKey, baseUrl);
 
   // Persist. `updateConfig` handles the file IO, mode 0600, and Zod
   // validation. We only update apiKey — baseUrl/chain are inferred
@@ -175,11 +194,7 @@ async function runSetup(options: SetupOptions, globals: GlobalOptions): Promise<
   // global `--config <path>` override so `kash setup --config
   // /tmp/test.json` writes to the user-specified file rather than
   // silently falling back to ~/.kash/config.json.
-  const writeOpts = {
-    profile,
-    ...(globals.configPath === undefined ? {} : { configPath: globals.configPath }),
-  };
-  const written = await updateConfig({ apiKey }, writeOpts);
+  const written = await updateConfig({ apiKey }, { profile, ...configPathOpt });
   await setCurrentProfile(
     written.profile,
     globals.configPath === undefined ? undefined : { configPath: globals.configPath }
@@ -225,7 +240,9 @@ async function runSetup(options: SetupOptions, globals: GlobalOptions): Promise<
     // good and the user just has temporary connectivity issues.
     if (!jsonMode) {
       log.warn(`Health check failed: ${causeMessage(cause)}`);
-      log.info('Setup completed; verify later with `kash health`.');
+      log.info(
+        `Setup completed; verify later with \`${nextCommand('health', { key: 'profile' })}\`.`
+      );
     }
   }
 
@@ -271,7 +288,7 @@ async function runSetup(options: SetupOptions, globals: GlobalOptions): Promise<
     for (const line of pickNextStepHints(scopes)) {
       print(`  ${style.dim('Try:')} ${line}`);
     }
-    print(`  ${style.dim('    :')} kash docs --json --quiet | jq '.subcommands[].name'`);
+    print(`  ${style.dim('    :')} ${nextCommand('docs --json --quiet')}`);
     print('');
   }
 
@@ -288,6 +305,27 @@ async function runSetup(options: SetupOptions, globals: GlobalOptions): Promise<
     scopes,
     completionInstalled,
   };
+}
+
+/**
+ * Refuse to put `apiKey` in a profile nobody named (`--yes`, with neither
+ * `--profile` nor `KASH_PROFILE`) when it holds another key or an agent
+ * account: the key it holds would be lost, or a person's key would act in
+ * the agent's profile.
+ */
+function assertReplacesNothing(stored: CliConfig, profile: string, apiKey: string): void {
+  if (stored.apiKey === apiKey) return;
+  const holds = hasAgentAccountState(stored)
+    ? 'an agent account'
+    : stored.apiKey === undefined
+      ? undefined
+      : 'another API key';
+  if (holds === undefined) return;
+  throw new CliValidationError(
+    `Profile "${profile}" holds ${holds}, and no profile was named. Nothing was changed.`,
+    `Name the profile: ${nextCommand('setup --yes', { profile: '<name>' })}. A new name keeps both keys; --profile ${profile} replaces the key it holds.`,
+    'profile'
+  );
 }
 
 /**
@@ -383,23 +421,25 @@ function renderScopesHuman(scopes: Record<string, ScopeProbeStatus>): void {
  * looks usable (rare — the probe already errored loudly in that
  * case, but we keep the wizard's last line useful regardless).
  */
+const STORED = { key: 'profile' } as const;
+
 function pickNextStepHints(scopes: Record<string, ScopeProbeStatus>): readonly string[] {
   const hints: string[] = [];
   if (scopes['markets:read'] === 'ok') {
-    hints.push('kash markets list --status ACTIVE');
+    hints.push(nextCommand('markets list --status ACTIVE', STORED));
   }
   if (scopes['trades:read'] === 'ok') {
-    hints.push('kash trade list --json --quiet | jq -r ".data[].id"');
+    hints.push(nextCommand('trade list', STORED));
   }
   if (scopes['webhooks:read'] === 'ok' && hints.length < 2) {
-    hints.push('kash webhooks list --status failed,retrying');
+    hints.push(nextCommand('webhooks list --status failed,retrying', STORED));
   }
   if (hints.length === 0) {
     // Probe results were inconclusive or every read scope was denied.
     // The earlier `renderScopesHuman` already surfaced the per-scope
     // verdict; keep the banner non-actionable instead of pointing at
     // a command that 403s.
-    hints.push('kash --help');
+    hints.push(nextCommand('--help'));
   }
   return hints.slice(0, 2);
 }

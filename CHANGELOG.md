@@ -17,6 +17,150 @@ the test, which surfaces in this changelog.
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-30
+
+### Added
+
+- `--key-from profile|env|file:<path>` names the only source of the API key
+  for one command. It stops before it sends anything when that source holds
+  no key, and it takes no key as its value. `profile` also uses the
+  profile's own address, whatever `KASH_BASE_URL` says. Without the flag
+  nothing changes: `KASH_API_KEY` still overrides the profile, even with
+  `--profile`. `sources.apiKey` in `kash config show` and `kash auth status`
+  can now be `key-file`.
+
+### Changed
+
+- **Breaking, a deliberate security exception: a new API key or webhook
+  signing secret is no longer printed.** Whatever keeps the output, an AI
+  agent's chat included, would hold it. Each is now saved in a new private
+  file (mode 0600, never overwriting one) and the output names the file.
+  This changes `--json` output without the one minor version of notice the
+  README promises, because printing secrets for one more version would leak
+  more of them.
+
+  | Command                                  | `--json` before | `--json` now        | The old output  |
+  | ---------------------------------------- | --------------- | ------------------- | --------------- |
+  | `kash keys create`                       | `key`           | `keyFile`           | `--show-key`    |
+  | `kash keys create --webhook-url`         | `webhookSecret` | `webhookSecretFile` | `--show-key`    |
+  | `kash keys create --store --webhook-url` | `webhookSecret` | `webhookSecretFile` | `--show-secret` |
+  | `kash recover --webhook-url`             | `webhookSecret` | `webhookSecretFile` | `--show-secret` |
+  | `kash webhooks rotate-secret`            | `secret`        | `webhookSecretFile` | `--show-secret` |
+
+  To use the new key, name its file: `kash --key-from file:<path> …`.
+
+  **If a script of yours reads `.key`, `.secret` or `.webhookSecret` from
+  the output, change it when you upgrade.** The command still succeeds, and
+  that field is missing, so `jq -r .key` gives `null`. The value is not lost:
+  it is in the file the output names. A script that saved the output in
+  `payout-key.json`, as the documentation for 0.5.0 showed, can read a file
+  from either version:
+
+  ```bash
+  PAYOUT_KEY="$(jq -r '.key // empty' payout-key.json)"
+  [ -n "$PAYOUT_KEY" ] || PAYOUT_KEY="$(cat "$(jq -r '.keyFile // empty' payout-key.json)")"
+  KASH_API_KEY="${PAYOUT_KEY:?no payout key}" kash withdraw 5 --to <address>
+  ```
+
+  Or add `--show-key` or `--show-secret` for the old output.
+
+  `keys create` and `webhooks rotate-secret` take `--out <path>` to choose
+  the file. `keys create --store` still puts the key in the profile. The
+  file is created before the request is sent, so a folder that cannot be
+  written is refused while nothing has changed. If the value still cannot
+  be saved, the error says what was made and what to do.
+
+  These three commands print the path of each file whatever `--quiet`,
+  `--fields` or `--filter` say, and refuse `--show-key` and `--show-secret`
+  under `--quiet` without `--json`, which would print nothing. If the output
+  is closed before it is read, stderr says where each value is.
+
+- **`kash setup --yes` replaces no key you did not name.** It wrote the
+  profile `default` unless `--profile` named another. With neither
+  `--profile` nor `KASH_PROFILE` it now writes the profile last chosen
+  (`default` when none was), and stops, changing nothing, when that profile
+  holds another key or an agent account. A script that replaces a key this
+  way must name the profile: `kash --profile default setup --yes`.
+
+- **A key is never sent to the other environment.** A command that would send
+  a live key to `api-staging.kash.bot`, or a test key to `api.kash.bot`, stops
+  with `CONFIGURATION` before it sends anything, and `kash setup` stops before
+  it stores the key. The API refused such a key, after receiving it. `kash
+health` and `kash webhooks verify` need no key and go on without it. Other
+  addresses are not affected.
+
+- **A command the CLI prints for you to run now names everything it needs to
+  act on the same key.** It carries `--profile`, `--config` and `--base-url`
+  when a flag or `KASH_CONFIG` or `KASH_BASE_URL` chose them, `--account`,
+  and `--key-from` for the source of the key. When `--key-from profile` made
+  the run ignore `KASH_BASE_URL`, `--base-url` names the address it used.
+  It starts with `kash` and needs no shell. This covers `command` in the
+  `actions` of an error too. When the key came from `KASH_API_KEY`, set
+  that same key again to run it: the command stops if the variable is empty,
+  and it never contains the key.
+- **`.` and `..` are not profile names any more**, and neither is an API key
+  or an account secret given to `--profile`, `KASH_PROFILE` or `kash config
+use`. `--name` and `--key-name` refuse one too. A name of exactly 43
+  letters, digits, `-` and `_` has the shape of an account secret, so no
+  profile can be made with one, and every command refuses one that no
+  profile has. A profile that already has such a name keeps working. A config file
+  that has a profile called `.` or `..` must have it renamed by hand.
+
+- The advice for `LOCATION_REFUSED` and `SIGNUP_LOCATION_REFUSED`, and the
+  pages `kash explain` prints for them, say what a refusal means and what it
+  does not: retrying from the same location does not help, and a request
+  that is not refused does not mean that the person or company may use Kash.
+  Only the Terms of Use say that.
+
+### Fixed
+
+- **Advice about a lost key or signing secret could act on another key.** With
+  `--profile agent`, the command printed after a lost secret left the profile
+  out, so following it rotated the secret of the default profile, and the
+  printed `kash keys revoke` left the unread key active. With `KASH_API_KEY`
+  exported, it rotated that key's secret instead.
+- `kash webhooks rotate-secret` whose answer cannot be read says to rotate
+  again. It named `--idempotency-key`, which the command does not take.
+- `kash config set` with a value that is not valid answers `INVALID_INPUT`
+  and says what the value must be. It printed the validator's raw JSON.
+- **`kash auth set-key`, `kash auth logout` and `kash config set` ignored
+  `KASH_PROFILE` and changed the profile last chosen with
+  `kash config use`.** With `KASH_PROFILE=beta` and `alpha` chosen,
+  `set-key` replaced alpha's key, and `logout` removed alpha's key and
+  said it had removed beta's. If you ran one of them with `KASH_PROFILE`
+  set, check both profiles with `kash config show --profile <name>`. A key
+  that `logout` or `set-key` took out of the file is still active: revoke
+  it if you no longer hold it.
+- Every command now picks its profile in one place, in the documented
+  order: `--profile`, `KASH_PROFILE`, the profile last chosen, `default`.
+  `kash config profiles` marked the profile last chosen; it now follows the
+  same order, and `--json` says what chose it (`source`).
+- **A mistyped command no longer repeats a key.** `kash config set <key>
+apiKey`, an unknown option such as `--key=<key>` and other refused input
+  printed the key in the error. Errors now hide API keys, webhook signing
+  secrets and, where they repeat what was typed, account secrets.
+- `kash config remove` deleted the profile that `KASH_PROFILE` selects. It
+  now refuses, as it does for the profile last chosen.
+- `kash config remove` with a name no profile has said that it removed the
+  profile, and exited 0. It now answers `INVALID_INPUT` (exit 1), with the
+  profiles there are.
+- `kash config use` with a name that no profile may have suggested
+  `--allow-new`, which refuses it too. It now answers `CONFIGURATION` and
+  says what is wrong with the name.
+- An error with an API code this version has no page for sent you to a
+  `kash explain` that failed and to a docs page that may not exist. It no
+  longer names either.
+- `kash config reset` says when it leaves saved keys and signing secrets in
+  `config.json.keys/` (`keptSecretFiles` with `--json`).
+- With `--json`, an error whose output nobody reads is printed on stderr.
+- `kash auth logout --json` answered `cleared: false` when it removed a
+  stored key while `KASH_API_KEY` was set.
+- `kash config set apiKey <key> --json` answered with the whole key. It now
+  shows the key as `kash config show` does.
+- `kash withdraw` with `--idempotency-key` said "Fees at most 0.000000 USDC"
+  when Kash gave no figure for the fee, for example for an amount below the
+  minimum. It now says the fee, and what arrives, are not known.
+
 ## [0.5.0] - 2026-12-22
 
 Requires `@kashdao/sdk` 0.7.0.

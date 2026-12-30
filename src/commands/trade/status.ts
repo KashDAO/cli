@@ -16,6 +16,7 @@ import {
   parsePositiveInt,
   readGlobals,
 } from '../../utils/global-options.js';
+import { nextCommand } from '../../utils/next-command.js';
 import { isQuiet, log, print, printJson, style } from '../../utils/output.js';
 
 import type { TradeResource } from '@kashdao/sdk';
@@ -137,7 +138,7 @@ Examples:
       );
       // Cross-link to the correlation timeline so a user diagnosing
       // a failure can see every event the API recorded for this trade.
-      log.info(`Inspect the full timeline: kash trace ${trade.correlationId}`);
+      log.info(`Inspect the full timeline: ${nextCommand(['trace', trade.correlationId])}`);
     }
     print(`  ${style.dim('Created     ')} ${formatDate(trade.createdAt)}`);
     print(`  ${style.dim('Updated     ')} ${formatDate(trade.updatedAt)}`);
@@ -156,6 +157,8 @@ Examples:
       }
     }
     if (trade.status === 'pending_confirmation') {
-      log.warn('Trade is awaiting high-value confirmation. Run `kash trade confirm <id> <token>`.');
+      log.warn(
+        `Trade is awaiting high-value confirmation. Run \`${nextCommand(['trade', 'confirm', trade.id])} <token>\`.`
+      );
     }
   });

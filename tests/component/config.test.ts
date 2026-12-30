@@ -97,6 +97,16 @@ describe('kash config set', () => {
     expect(onDisk.profiles['staging']!.baseUrl).toBe('https://api-staging.kash.bot/v1');
   });
 
+  // RED before 0.5.1: `--json` answered with the whole key.
+  it.each([[[]], [['--json']]])('stores an API key and never prints it (%j)', async (globals) => {
+    const path = tmpConfigPath();
+    const key = `kash_test_${'a1B2'.repeat(8)}`;
+    const { program, leafName } = wrapInProgram(setConfigCommand);
+    await runViaProgram(program, leafName, ['apiKey', key], ['--config', path, ...globals]);
+    expect(readFileSync(path, 'utf8')).toContain(key);
+    expect(capture.stdout + capture.stderr).not.toContain(key);
+  });
+
   it('rejects an unknown key with INVALID_INPUT', async () => {
     const path = tmpConfigPath();
     const { program, leafName } = wrapInProgram(setConfigCommand);

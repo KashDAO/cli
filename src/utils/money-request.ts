@@ -28,7 +28,8 @@ import { CliError, CliValidationError, EXIT_CODES, causeMessage, toCliError } fr
 import { setClosedPipeStatus } from './closed-pipe.js';
 import { capitalize } from './formatting.js';
 import { resolveIdempotencyKey, type IdempotencyFlags } from './idempotency.js';
-import { commandLine, shellQuote } from './invocation.js';
+import { commandLine } from './invocation.js';
+import { nextCommand, sameKeyNote } from './next-command.js';
 import { style } from './output.js';
 import {
   currentRetryRun,
@@ -40,7 +41,9 @@ import {
 import type { GlobalOptions } from './global-options.js';
 import type { Command } from 'commander';
 
-export type MoneyRequestOptions = Pick<SentRequest, 'subject' | 'done' | 'check'> & {
+export type MoneyRequestOptions = Pick<SentRequest, 'subject' | 'done'> & {
+  /** The words of the read-only command that shows whether it went through. */
+  readonly check: readonly string[];
   readonly flags: IdempotencyFlags & { readonly clientRequestId?: string };
   /** Whether the request is a trade, which carries a `clientRequestId`. */
   readonly isTrade?: boolean;
@@ -63,13 +66,27 @@ export function checkClientRequestId(id: string | undefined): void {
 
 export class MoneyRequest {
   constructor(
-    readonly sent: SentRequest,
+    /** The request, with its two commands as words. */
+    private readonly request: Omit<SentRequest, 'check' | 'replay'> & {
+      readonly check: readonly string[];
+      readonly replay: readonly string[];
+    },
     /** Whether an earlier run or attempt may have sent this same request. */
     readonly repeats: boolean
   ) {}
 
+  /** The request as it is shown. Its commands name what this run acts as when they are read. */
+  get sent(): SentRequest {
+    const { check, replay } = this.request;
+    return { ...this.request, check: nextCommand(check), replay: nextCommand(replay) };
+  }
+
   get idempotencyKey(): string {
-    return this.sent.idempotencyKey;
+    return this.request.idempotencyKey;
+  }
+
+  get clientRequestId(): string | undefined {
+    return this.request.clientRequestId;
   }
 
   /** Show the identity on stderr, in every output mode. Await it right before the request is sent. */
@@ -131,7 +148,7 @@ export function outcomeUnknownError(sent: SentRequest, cause: unknown): CliError
     {
       code: 'OUTCOME_UNKNOWN',
       exitCode: EXIT_CODES.OUTCOME_UNKNOWN,
-      suggestion: `Do not send a new one. Look with \`${check}\`, or repeat this same request, which is never ${done} twice: \`${replay}\``,
+      suggestion: `Do not send a new one. Look with \`${check}\`, or repeat this same request, which is never ${done} twice: \`${replay}\`.${sameKeyNote(replay)}`,
       ...(retryAfter === undefined ? {} : { retryAfterMs: retryAfter * 1000 }),
       ...(KashError.isKashError(cause) ? { requestId: cause.requestId } : {}),
       actionsOverride: [
@@ -160,7 +177,8 @@ export function prepareMoneyRequest(cmd: Command, options: MoneyRequestOptions):
     flags.idempotencyKey !== undefined || (isTrade && flags.clientRequestId !== undefined);
 
   const replay = commandLine(cmd, {
-    drop: ['autoIdempotencyKey'],
+    // `nextCommand` names what this run acts as.
+    drop: ['autoIdempotencyKey', 'profile', 'config', 'keyFrom', 'baseUrl', 'account'],
     ...(options.replayArgs === undefined ? {} : { args: options.replayArgs }),
   });
   if (!named) replay.push(isTrade ? '--client-request-id' : '--idempotency-key', idempotencyKey);
@@ -170,7 +188,7 @@ export function prepareMoneyRequest(cmd: Command, options: MoneyRequestOptions):
       subject,
       done,
       check,
-      replay: replay.map(shellQuote).join(' '),
+      replay,
       idempotencyKey,
       ...(clientRequestId === undefined ? {} : { clientRequestId }),
     },

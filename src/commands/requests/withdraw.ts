@@ -36,7 +36,7 @@ Examples:
     const request = prepareMoneyRequest(cmd, {
       subject: 'the market request',
       done: 'withdrawn',
-      check: `kash requests show ${requestId}`,
+      check: ['requests', 'show', requestId],
       flags: options,
     });
     const { idempotencyKey } = request;

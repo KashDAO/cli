@@ -32,6 +32,8 @@ export type Step =
 export type Write = {
   readonly path: string;
   readonly key: string;
+  /** The API key the request was sent with; '' when it had none. */
+  readonly apiKey: string;
   readonly body: Record<string, unknown>;
 };
 
@@ -41,10 +43,14 @@ const META = { requestId: 'req_stub', timestamp: NOW };
 export class StubApi {
   /** Every write received, in order. */
   readonly writes: Write[] = [];
+  /** How many requests of any kind arrived. */
+  received = 0;
   /** What was carried out, by the id the API keeps unique: one entry is one money movement. */
   readonly done = new Map<string, Record<string, unknown>>();
   /** Holds back the answer to every quote until it resolves. */
   quotes: Promise<void> = Promise.resolve();
+  /** Holds back the answer to every write until it resolves. */
+  answers: Promise<void> = Promise.resolve();
   /** How many quotes were asked for. */
   quoted = 0;
   /** The status trades and withdrawals read back with. */
@@ -77,6 +83,7 @@ export class StubApi {
   }
 
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    this.received += 1;
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk as Buffer);
     const path = (req.url ?? '').replace(/^\/v1/, '').replace(/\?.*$/, '');
@@ -90,8 +97,12 @@ export class StubApi {
     const key = String(req.headers['idempotency-key'] ?? '');
     const body = (raw === '' ? {} : JSON.parse(raw)) as Record<string, unknown>;
     const step = this.script[Math.min(this.writes.length, this.script.length - 1)] ?? 'ok';
-    this.writes.push({ path, key, body });
+    const apiKey = String(req.headers['x-api-key'] ?? '');
+    this.writes.push({ path, key, apiKey, body });
+    await this.answers;
     if (typeof step === 'object') return problem(res, step.status, step.code);
+    // A revoke answers with no body.
+    if (req.method === 'DELETE' || path.endsWith('/revoke')) return void res.writeHead(204).end();
 
     const request = `${path} ${raw}`;
     const recorded = this.records.get(key);
@@ -141,6 +152,7 @@ function uniqueId(path: string, key: string, body: Record<string, unknown>): str
 
 function newRow(path: string, body: Record<string, unknown>, n: number): Record<string, unknown> {
   if (path.endsWith('/rotate')) return ROTATED_WEBHOOK_SECRET;
+  if (ACCOUNT_KEYS.test(path)) return newKey(path, body);
   const serial = String(n + 1).padStart(12, '0');
   if (path === '/withdrawals') {
     return {
@@ -203,7 +215,25 @@ function envelope(path: string, row: unknown, idempotent: boolean): Record<strin
   if (path.endsWith('/withdraw')) return { marketRequest: row, data: row, _meta };
   if (path.endsWith('/rotate'))
     return { webhookSecret: row, _meta: { ...META, message: 'rotated' } };
+  if (ACCOUNT_KEYS.test(path)) return { data: row, _meta };
   return { trade: row, data: row, _meta };
+}
+
+/** The two requests that make an API key with the account secret. */
+const ACCOUNT_KEYS = /^\/accounts\/[^/]+\/(?:keys|recover)$/;
+
+function newKey(path: string, body: Record<string, unknown>): Record<string, unknown> {
+  return {
+    id: NEW_KEY_ID,
+    key: NEW_KEY,
+    prefix: NEW_KEY.slice(0, 14),
+    name: body['name'],
+    scopes: ['markets:read'],
+    tier: 'free',
+    createdAt: NOW,
+    ...(body['webhookUrl'] === undefined ? {} : { webhookSecret: NEW_WEBHOOK_SECRET }),
+    ...(path.endsWith('/recover') ? { revokedCount: 1 } : {}),
+  };
 }
 
 function ok(res: ServerResponse, data: unknown): void {
@@ -217,8 +247,13 @@ function problem(res: ServerResponse, status: number, code: string): void {
   res.end(JSON.stringify({ status, code, title: code, detail: `${code} (stub).` }));
 }
 
+export const NEW_KEY_ID = '5d1c2b3a-4e5f-4a6b-9c8d-7e6f5a4b3c2d';
+export const NEW_KEY = `kash_test_${'n'.repeat(32)}`;
+/** The signing secret of a new key, and the one a rotation answers. */
+export const NEW_WEBHOOK_SECRET = `whsec_${'b'.repeat(43)}`;
+
 const ROTATED_WEBHOOK_SECRET = {
-  secret: `whsec_${'b'.repeat(43)}`,
+  secret: NEW_WEBHOOK_SECRET,
   rotatedAt: NOW,
   previousRetainedUntil: NOW,
 };

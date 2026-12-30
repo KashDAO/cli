@@ -14,6 +14,7 @@ import { isMarketRequestSubmitBlocked } from '@kashdao/sdk/market-requests';
 import { CliError, CliValidationError } from '../../errors.js';
 import { toAccountResourceCliError } from '../../utils/account-resource-errors.js';
 import { colorStatus, formatDate, formatUsdcAtomicExact } from '../../utils/formatting.js';
+import { nextCommand } from '../../utils/next-command.js';
 import { print, style } from '../../utils/output.js';
 
 import type {
@@ -90,7 +91,7 @@ export function incompleteQuoteError(requestId: string): CliError {
     `The API's quote for market request ${requestId} was incomplete: it did not say what blocks the submit. Nothing was submitted.`,
     {
       code: 'INCOMPLETE_RESPONSE',
-      suggestion: `Quote again shortly (\`kash requests quote ${requestId}\`). If it keeps happening, report it with this request id.`,
+      suggestion: `Quote again shortly (\`${nextCommand(['requests', 'quote', requestId])}\`). If it keeps happening, report it with this request id.`,
     }
   );
 }
@@ -112,7 +113,7 @@ export function toRequestCliError(cause: unknown, requestId: string | undefined)
   }
   return toAccountResourceCliError(
     cause,
-    requestId === undefined ? undefined : `kash requests show ${requestId}`
+    requestId === undefined ? undefined : nextCommand(['requests', 'show', requestId])
   );
 }
 

@@ -511,7 +511,8 @@ describe('apiCode', () => {
  * - `forbiddenError` always taking the INSUFFICIENT_SCOPE branch -> every
  *   "is FORBIDDEN" case red.
  * - a `FORBIDDEN_ADVICE` entry removed -> its "advice names" case red.
- * - `API_CODE_PATTERN` check removed -> "a code unfit for a command" red.
+ * - the released-code check in `apiCodePage` removed -> "a code with no page"
+ *   and "a code unfit for a command" red.
  */
 describe('403 mapping', () => {
   const forbidden = (code: string, message = 'Refused.', requestId?: string): CliError =>
@@ -538,9 +539,14 @@ describe('403 mapping', () => {
   });
 
   it.each([
-    ['LOCATION_REFUSED', 'countries and regions under comprehensive sanctions'],
+    ['LOCATION_REFUSED', 'The API refuses requests from this location'],
     ['LOCATION_REFUSED', 'Retrying from the same location will not help'],
+    ['LOCATION_REFUSED', 'not refused does not mean that the person or company may use Kash'],
     ['SIGNUP_LOCATION_REFUSED', 'Retrying from the same location will not help'],
+    [
+      'SIGNUP_LOCATION_REFUSED',
+      'not refused does not mean that the person or company may use Kash',
+    ],
     ['IP_NOT_ALLOWED', 'IP allowlist'],
     ['EDGE_AUTHENTICATION_REQUIRED', 'edge network'],
     ['ACCOUNT_API_SUSPENDED', 'suspended'],
@@ -607,6 +613,25 @@ describe('403 mapping', () => {
     expect(err.suggestion).toBe(
       'Kash refused the request (ORGANIZATION_INACTIVE): The account is inactive. A key with more scopes will not help. Run `kash explain ORGANIZATION_INACTIVE` for the cause and what to do.'
     );
+  });
+
+  it('a code with no page here gets the server message, and no link or command', () => {
+    const err = forbidden('NOT_RELEASED_YET', 'This is switched off.');
+    expect(err).toMatchObject({ code: 'FORBIDDEN', apiCode: 'NOT_RELEASED_YET', actions: [] });
+    expect(err.suggestion).toBe(
+      'Kash refused the request (NOT_RELEASED_YET): This is switched off. A key with more scopes will not help.'
+    );
+    expect(err.docsUrl).toBeUndefined();
+  });
+
+  it('`kash explain` of a code with no page says so', async () => {
+    const { explainCommand } = await import('../../src/commands/explain.js');
+    await expect(
+      explainCommand.parseAsync(['NOT_RELEASED_YET'], { from: 'user' })
+    ).rejects.toMatchObject({
+      code: 'INVALID_INPUT',
+      suggestion: expect.stringContaining('This version has no page for it.') as string,
+    });
   });
 
   it('a code named like an Object.prototype member gets the server-message advice', () => {

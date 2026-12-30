@@ -44,6 +44,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toCliError, type CliError } from '../../src/errors.js';
 import { agentAccountFile } from '../../src/utils/agent-account-store.js';
 import { configureOutput } from '../../src/utils/output.js';
+import { bareCommands } from '../support/bare-commands.js';
 import { seedAgentAccount } from '../support/agent-account-writes.js';
 
 import {
@@ -207,7 +208,7 @@ function expectKeyNotConfirmed(error: CliError, capture: Capture): void {
   expect(error.message).toBe(
     `Another kash process changed the agent account of profile "default" while this command issued key ${KEY_ID}. The key is not stored or shown: that process may have revoked it.`
   );
-  expect(error.suggestion).toContain('`kash keys list`');
+  expect(bareCommands(error.suggestion)).toContain('`kash keys list`');
   expect(capture.stdout).not.toContain(API_KEY);
 }
 

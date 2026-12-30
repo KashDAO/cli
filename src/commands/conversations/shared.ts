@@ -8,6 +8,7 @@ import { isMarketContentRefusal } from '@kashdao/sdk/market-conversations';
 import { CliError } from '../../errors.js';
 import { toAccountResourceCliError } from '../../utils/account-resource-errors.js';
 import { colorStatus, formatDate } from '../../utils/formatting.js';
+import { nextCommand } from '../../utils/next-command.js';
 import { log, print, style } from '../../utils/output.js';
 
 import type {
@@ -34,7 +35,9 @@ export function toConversationCliError(
   }
   return toAccountResourceCliError(
     cause,
-    conversationId === undefined ? undefined : `kash conversations show ${conversationId}`
+    conversationId === undefined
+      ? undefined
+      : nextCommand(['conversations', 'show', conversationId])
   );
 }
 
@@ -64,7 +67,7 @@ export function hintDraft(state: MarketConversationState): void {
   if (state.marketRequestId === null) return;
   if (state.readyToPublish) {
     log.info(
-      `Draft ready: market request ${state.marketRequestId}. See the price with: kash requests quote ${state.marketRequestId}`
+      `Draft ready: market request ${state.marketRequestId}. See the price with: ${nextCommand(['requests', 'quote', state.marketRequestId])}`
     );
   } else {
     log.info(`Market request ${state.marketRequestId} (not ready to submit yet).`);

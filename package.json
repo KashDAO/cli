@@ -1,6 +1,6 @@
 {
   "name": "@kashdao/cli",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Official non-custodial command-line interface for the Kash prediction-market protocol. Wraps @kashdao/sdk.",
   "license": "MIT",
   "author": {

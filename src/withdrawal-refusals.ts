@@ -18,12 +18,13 @@
 import { classifyHttpError, KashError } from '@kashdao/sdk';
 
 import { apiCodePage, CliError, toCliError } from './errors.js';
+import { nextCommand } from './utils/next-command.js';
 
 type RefusalEntry = {
   /** The HTTP status the create answers this code with. */
   readonly status: number;
   /** What to do, when the advice for the status alone would be wrong. */
-  readonly advice?: string;
+  readonly advice?: string | (() => string);
 };
 
 /** A `Map` because the code comes from a response body (see `FORBIDDEN_ADVICE`). */
@@ -60,7 +61,8 @@ const WITHDRAWAL_REFUSALS: ReadonlyMap<string, RefusalEntry> = new Map(
     },
     INSUFFICIENT_BALANCE: {
       status: 409,
-      advice: 'See what is available with `kash balance`, then withdraw less or deposit more.',
+      advice: () =>
+        `See what is available with \`${nextCommand('balance')}\`, then withdraw less or deposit more.`,
     },
     DAILY_LIMIT_EXCEEDED: {
       status: 409,
@@ -69,8 +71,8 @@ const WITHDRAWAL_REFUSALS: ReadonlyMap<string, RefusalEntry> = new Map(
     },
     WITHDRAWAL_WALLET_UNAVAILABLE: {
       status: 409,
-      advice:
-        'The account has no wallet to send from yet. Run `kash account show` until it lists a deposit address, then try again.',
+      advice: () =>
+        `The account has no wallet to send from yet. Run \`${nextCommand('account show')}\` until it lists a deposit address, then try again.`,
     },
     IDEMPOTENCY_KEY_CONFLICT: {
       status: 409,
@@ -86,7 +88,7 @@ const WITHDRAWAL_REFUSALS: ReadonlyMap<string, RefusalEntry> = new Map(
   } satisfies Record<string, RefusalEntry>)
 );
 
-/** A code this version does not know: a conflict, with the advice to read its page. */
+/** A code this version does not know: a conflict, with no page to send the reader to. */
 const UNKNOWN_REFUSAL_STATUS = 409;
 
 /** The CLI codes of an API answer that refused the withdrawal itself. */
@@ -107,14 +109,16 @@ export function withdrawalError(
   if (!(cause instanceof KashError) || cause.statusCode === undefined) return mapped;
   if (!REFUSED_CODES.has(mapped.code)) return mapped;
   const page = apiCodePage(cause.code);
-  const advice = WITHDRAWAL_REFUSALS.get(cause.code)?.advice;
+  const entry = WITHDRAWAL_REFUSALS.get(cause.code)?.advice;
+  const advice = typeof entry === 'function' ? entry() : entry;
   const wait = cause.retryAfterSeconds;
   return new CliError(mapped.message, {
     code: mapped.code,
     exitCode: mapped.exitCode,
     recoverable: mapped.recoverable,
     suggestion:
-      `${repeats ? '' : 'Nothing was withdrawn. '}${advice ?? page.hint.trimStart()}`.trimEnd(),
+      `${repeats ? '' : 'Nothing was withdrawn. '}${advice ?? page.hint.trimStart()}`.trimEnd() ||
+      undefined,
     ...(wait === undefined ? {} : { retryAfterMs: wait * 1000 }),
     ...(mapped.requestId === undefined ? {} : { requestId: mapped.requestId }),
     ...page.options,

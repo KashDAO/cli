@@ -82,7 +82,8 @@ Examples:
       throw new CliError(`Unknown error code: ${code}`, {
         code: 'INVALID_INPUT',
         recoverable: true,
-        suggestion: 'Run `kash explain` (no argument) to list every known code.',
+        suggestion:
+          "This version has no page for it. For an API code, read the error's own message. `kash explain` (no argument) lists the CLI's codes.",
       });
     });
 

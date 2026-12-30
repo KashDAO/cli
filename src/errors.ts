@@ -54,6 +54,8 @@ import {
 } from '@kashdao/sdk';
 
 import { API_ERROR_DOCS_URL_BASE, lookupErrorCodeWithFallback } from './error-catalog.js';
+import { RELEASED_API_CODES } from './released-api-codes.js';
+import { nextCommand } from './utils/next-command.js';
 
 /** The API's codes for an id that was used before, for something else. */
 const ID_CONFLICTS: ReadonlySet<string> = new Set([
@@ -197,15 +199,18 @@ export class CliError extends Error {
       // Retry-After, or a `check_input` naming a concrete bad field),
       // catalog actions second (generic fallbacks). Agents act on the
       // first applicable hint, so the more specific one needs to win.
-      this.actions = [...(options.actions ?? []), ...catalogEntry.actions];
+      this.actions = [...(options.actions ?? []), ...catalogEntry.actions.map(forThisRun)];
     }
     this.cause = options.cause;
     Error.captureStackTrace?.(this, this.constructor);
   }
 
-  /** This error with some of its fields replaced. */
-  with(changes: Partial<CliErrorOptions>): CliError {
-    return new CliError(this.message, {
+  /** This error with some of its fields, or its message, replaced. */
+  with({
+    message = this.message,
+    ...changes
+  }: Partial<CliErrorOptions> & { readonly message?: string }): CliError {
+    return new CliError(message, {
       code: this.code,
       suggestion: this.suggestion,
       exitCode: this.exitCode,
@@ -291,6 +296,18 @@ export function apiCodeOf(cause: unknown): string | undefined {
   return cause.code.startsWith('SDK_') ? undefined : cause.code;
 }
 
+/** A catalog action as this run would run it. The catalog, and `kash explain`, name the bare command. */
+function forThisRun(action: CliErrorAction): CliErrorAction {
+  return action.type === 'run_command'
+    ? { ...action, command: nextCommand(action.command.replace(/^kash /u, '')) }
+    : action;
+}
+
+/** What to do when there is no usable key. */
+export function firstKeyAdvice(): string {
+  return `First-time setup: run \`${nextCommand('setup')}\` (interactive wizard). Otherwise: \`${nextCommand('auth set-key')}\` or set KASH_API_KEY.`;
+}
+
 /** The message of a caught value, for a line that reports it: an `Error`'s message, anything else as text. */
 export function causeMessage(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
@@ -321,8 +338,7 @@ export function toCliError(err: unknown): CliError {
     if (err.statusCode !== undefined && err.statusCode >= 200 && err.statusCode < 300) {
       return new CliError(err.message, {
         code: 'INCOMPLETE_RESPONSE',
-        suggestion:
-          'The API answered, and this version of the CLI could not read the answer. Try again, and check for a newer version with `kash version`.',
+        suggestion: `The API answered, and this version of the CLI could not read the answer. Try again, and check for a newer version with \`${nextCommand('version')}\`.`,
         requestId: err.requestId,
         cause: err,
       });
@@ -332,8 +348,7 @@ export function toCliError(err: unknown): CliError {
     return new CliError(err.message, {
       code: 'AUTH_REQUIRED',
       exitCode: EXIT_CODES.AUTH,
-      suggestion:
-        "First-time setup: run 'kash setup' (interactive wizard). Otherwise: 'kash auth set-key' or set KASH_API_KEY.",
+      suggestion: firstKeyAdvice(),
       ...(err.requestId === undefined ? {} : { requestId: err.requestId }),
       cause: err,
     });
@@ -380,7 +395,7 @@ export function toCliError(err: unknown): CliError {
       code: 'CONFLICT',
       suggestion: ID_CONFLICTS.has(err.code)
         ? 'This id already names another order or request, with different details. To repeat that one, run its command exactly as it was. For a new one, use a new id.'
-        : 'A conflicting request is already in flight or the resource state changed underneath you. Inspect the trade with `kash trade status <id>` before retrying.',
+        : `A conflicting request is already in flight or the resource state changed underneath you. Inspect the trade with \`${nextCommand('trade status <id>')}\` before retrying.`,
       ...(err.requestId === undefined ? {} : { requestId: err.requestId }),
       cause: err,
     });
@@ -540,13 +555,6 @@ function unansweredWriteError(err: KashError): CliError {
 }
 
 /**
- * A problem code safe to name in a `run_command` action and a docs URL. The
- * code comes from a response body, and an agent may run the action as it
- * stands, so anything but an upper-case identifier gets no action.
- */
-const API_CODE_PATTERN = /^[A-Z][A-Z0-9_]*$/;
-
-/**
  * What to do about each `403` that is not a missing scope, in the words of
  * its `docs/api-errors/<CODE>.md` page. A code not listed here gets advice
  * built from the server's message.
@@ -554,9 +562,9 @@ const API_CODE_PATTERN = /^[A-Z][A-Z0-9_]*$/;
 const FORBIDDEN_ADVICE: ReadonlyMap<string, string> = new Map(
   Object.entries({
     LOCATION_REFUSED:
-      'Kash is not available in countries and regions under comprehensive sanctions, judged from where the request comes from. Retrying from the same location will not help. The Terms of Use say where Kash is available: https://kash.bot/terms-of-use',
+      'The API refuses requests from this location, judged from where the request comes from. Retrying from the same location will not help. A request that is not refused does not mean that the person or company may use Kash. Only the Terms of Use say that: https://kash.bot/terms-of-use',
     SIGNUP_LOCATION_REFUSED:
-      'Kash cannot create an account from the location this request came from. Retrying from the same location will not help. The Terms of Use say where Kash is available: https://kash.bot/terms-of-use',
+      'Kash cannot create an account from the location this request came from. Retrying from the same location will not help. A sign-up that is not refused does not mean that the person or company may use Kash. Only the Terms of Use say that: https://kash.bot/terms-of-use',
     IP_NOT_ALLOWED:
       "The key has an IP allowlist and this request came from an address that is not on it. Send it from an allowed address, or ask support@kash.bot to change the key's allowlist: only Kash can.",
     EDGE_AUTHENTICATION_REQUIRED:
@@ -586,8 +594,7 @@ function forbiddenError(err: KashAuthorizationError): CliError {
     return new CliError(err.message, {
       code: 'INSUFFICIENT_SCOPE',
       exitCode: EXIT_CODES.AUTH,
-      suggestion:
-        'The API key is valid but is missing the scope this command needs. Make a key that has it: for an agent account with `kash keys create --name <name> --scopes <scopes>`, otherwise under Settings → API Keys at https://app.kash.bot, where withdrawals:write is not offered.',
+      suggestion: `The API key is valid but is missing the scope this command needs. Make a key that has it: for an agent account with \`${nextCommand('keys create --name <name> --scopes <scopes>')}\`, otherwise under Settings → API Keys at https://app.kash.bot, where withdrawals:write is not offered.`,
       ...requestId,
       cause: err,
     });
@@ -607,13 +614,18 @@ function forbiddenError(err: KashAuthorizationError): CliError {
   });
 }
 
-/** Where to read about an API code: its docs page and `kash explain`, or nothing for an unsafe code. */
+/**
+ * Where to read about an API code: its docs page and `kash explain`. Nothing
+ * for a code this version has no page for, because both would lead nowhere.
+ * The code comes from a response body, and an agent may run the action as it
+ * stands: only a code on the list is ever put in one.
+ */
 export function apiCodePage(apiCode: string): {
   readonly hint: string;
   readonly options: Pick<CliErrorOptions, 'docsUrl' | 'actionsOverride'>;
 } {
-  if (!API_CODE_PATTERN.test(apiCode)) return { hint: '', options: { actionsOverride: [] } };
-  const command = `kash explain ${apiCode}`;
+  if (!RELEASED_API_CODES.has(apiCode)) return { hint: '', options: { actionsOverride: [] } };
+  const command = nextCommand(['explain', apiCode]);
   return {
     hint: ` Run \`${command}\` for the cause and what to do.`,
     options: {

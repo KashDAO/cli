@@ -31,6 +31,7 @@ import { colorStatus, formatUsdcAtomicExact } from '../../utils/formatting.js';
 import { accountOption, actsForAccount, readGlobals } from '../../utils/global-options.js';
 import { withIdempotencyOptions, type IdempotencyFlags } from '../../utils/idempotency.js';
 import { prepareMoneyRequest } from '../../utils/money-request.js';
+import { nextCommand } from '../../utils/next-command.js';
 import { log, print, printJson, style } from '../../utils/output.js';
 
 import {
@@ -78,7 +79,7 @@ Examples:
     const request = prepareMoneyRequest(cmd, {
       subject: 'the market request',
       done: 'submitted',
-      check: `kash requests show ${requestId}`,
+      check: ['requests', 'show', requestId],
       flags: options,
     });
     const { idempotencyKey } = request;
@@ -87,7 +88,7 @@ Examples:
     if (!confirmed && !interactive) {
       throw new CliValidationError(
         'Submitting needs your confirmation of the price, and this run cannot ask for it (no terminal, or --json/--quiet).',
-        `Read the price with \`kash requests quote ${requestId}\`, then re-run with --yes.`,
+        `Read the price with \`${nextCommand(['requests', 'quote', requestId])}\`, then re-run with --yes.`,
         'yes'
       );
     }
@@ -158,7 +159,7 @@ Examples:
       );
       print(`  ${style.dim('Launch      ')} ${describeLaunch(submission.launch)}`);
       print(`  ${style.dim('Idem. key   ')} ${idempotencyKey}`);
-      log.info(`Follow it with: kash requests watch ${submission.requestId}`);
+      log.info(`Follow it with: ${nextCommand(['requests', 'watch', submission.requestId])}`);
     } catch (cause) {
       throw toRequestCliError(cause, requestId);
     }

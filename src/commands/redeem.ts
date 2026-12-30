@@ -90,7 +90,7 @@ Examples:
     const request = prepareMoneyRequest(cmd, {
       subject: 'the redemption',
       done: 'requested',
-      check: 'kash portfolio positions',
+      check: ['portfolio', 'positions'],
       flags: options,
     });
     const { idempotencyKey } = request;

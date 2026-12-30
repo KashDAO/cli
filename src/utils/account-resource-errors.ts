@@ -14,7 +14,7 @@ import { CliError, toCliError } from '../errors.js';
 /**
  * Map `cause` with `toCliError`, then replace the advice of a `NOT_FOUND`
  * or `CONFLICT`. `showCommand` is the concrete command that reads the
- * resource again (e.g. `kash requests show <id>`), offered on a conflict.
+ * resource again (from `nextCommand`), offered on a conflict.
  */
 export function toAccountResourceCliError(
   cause: unknown,

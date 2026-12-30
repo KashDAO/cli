@@ -42,6 +42,8 @@ import { toCliError, type CliError } from '../../src/errors.js';
 import { agentAccountFile } from '../../src/utils/agent-account-store.js';
 import { configureOutput } from '../../src/utils/output.js';
 
+import { bareCommands } from '../support/bare-commands.js';
+
 import {
   API_KEY,
   SECRET,
@@ -450,7 +452,7 @@ describe('kash signup', () => {
     });
     const recovering = await signupError(path, ['--accept-terms', TERMS]);
     expect(recovering.code).toBe('INVALID_INPUT');
-    expect(recovering.suggestion).toContain('kash recover --name "lost"');
+    expect(bareCommands(recovering.suggestion)).toContain('kash recover --name lost');
 
     expect(mockClient.accounts.issueKey).not.toHaveBeenCalled();
     expect(readProfile(path).keyRequestPending?.idempotencyKey).toBe('pending-key');

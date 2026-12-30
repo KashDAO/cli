@@ -13,8 +13,8 @@
  * Three layers feed the final SDK config:
  *
  *   1. The active profile + env vars (resolved by config-store).
- *   2. Per-invocation `--profile` / `--config` overrides (which select
- *      *which* profile and file feed step 1).
+ *   2. Per-invocation `--profile` / `--config` / `--key-from` overrides
+ *      (which select *which* profile, file and key feed step 1).
  *   3. Per-invocation `--base-url` / `--max-retries` / `--timeout-ms`
  *      flags, which override the SDK's runtime config directly.
  *
@@ -23,13 +23,20 @@
  * traces without instrumenting the SDK.
  */
 
+import { resolve } from 'node:path';
+
 import { KashClient, type KashClientHooks } from '@kashdao/sdk';
 
-import { CliError, EXIT_CODES } from '../errors.js';
+import { CliError, EXIT_CODES, firstKeyAdvice } from '../errors.js';
 import { CLI_VERSION } from '../version.js';
 
 import { readConfig, type ResolvedConfig } from './config-store.js';
+import { assertKeyMatchesHost, isKeyForOtherEnvironment } from './key-environment.js';
+import { noKeyInSource } from './key-source.js';
+import { setRunIdentity } from './next-command.js';
 import { style } from './output.js';
+import { isProfileName } from './profile-name.js';
+import { holdsCredential } from './scrub.js';
 
 import type { GlobalOptions } from './global-options.js';
 
@@ -55,27 +62,76 @@ export type BuiltClient = {
   readonly config: ResolvedConfig;
 };
 
+/**
+ * Record what this run acts as, for the commands it prints
+ * (`next-command.ts`): from the flags and the environment before a command
+ * runs, then from the config it read. With `--key-from profile` the run ignores
+ * KASH_BASE_URL, and the command it prints may take another key and follow it,
+ * so the address this run used is recorded in its place.
+ */
+export function noteRunIdentity(
+  globals:
+    | Pick<GlobalOptions, 'profile' | 'configPath' | 'keyFrom' | 'baseUrl' | 'account'>
+    | undefined,
+  read: Partial<Pick<ResolvedConfig, 'profile' | 'baseUrl' | 'sources'>> & {
+    readonly withoutKey?: boolean;
+  } = {}
+): void {
+  const env = (name: string): string | undefined => process.env[name] || undefined;
+  const named = globals?.profile ?? env('KASH_PROFILE');
+  // A name the store has not checked can be a key typed in the wrong place:
+  // never repeat it, and never leave it out, which would name another profile.
+  const repeatable = named === undefined || (isProfileName(named) && !holdsCredential(named));
+  const envHost = env('KASH_BASE_URL');
+  const ignoresEnvHost =
+    envHost !== undefined && globals?.keyFrom === 'profile' && globals.baseUrl === undefined;
+  const configFile = globals?.configPath ?? env('KASH_CONFIG');
+  const keyFrom = globals?.keyFrom ?? (env('KASH_API_KEY') === undefined ? 'profile' : 'env');
+  setRunIdentity({
+    profile: read.profile ?? (repeatable ? named : '<profile>'),
+    configFile: configFile === undefined ? undefined : resolve(configFile),
+    baseUrl: globals?.baseUrl ?? (ignoresEnvHost ? read.baseUrl : envHost),
+    baseUrlIsDefault: ignoresEnvHost && read.sources?.baseUrl === 'default',
+    account: globals?.account,
+    keyFrom: read.withoutKey === true ? 'profile' : keyFrom,
+  });
+}
+
 export async function buildClient(opts: ClientOptions = {}): Promise<BuiltClient> {
   const globals = opts.globals;
   const config = await readConfig({
     ...(globals?.profile === undefined ? {} : { profile: globals.profile }),
     ...(globals?.configPath === undefined ? {} : { configPath: globals.configPath }),
+    keyFrom: globals?.keyFrom,
   });
+  noteRunIdentity(globals, { ...config, withoutKey: opts.omitApiKey === true });
+
+  // A source that was named and holds no key stops every command that sends one.
+  if (globals?.keyFrom !== undefined && opts.omitApiKey !== true && !config.apiKey) {
+    throw noKeyInSource(globals.keyFrom, config.profile);
+  }
 
   if (opts.requireAuth && !config.apiKey) {
     throw new CliError('No API key configured.', {
       code: 'AUTH_REQUIRED',
       exitCode: EXIT_CODES.AUTH,
-      suggestion:
-        "First-time setup: run 'kash setup' (interactive wizard). Otherwise: 'kash auth set-key' or set KASH_API_KEY.",
+      suggestion: firstKeyAdvice(),
     });
   }
 
   // Per-invocation overrides win over the resolved profile+env config.
   const baseUrl = globals?.baseUrl ?? config.baseUrl;
 
+  // A key never goes to the other Kash environment. A command that needs no
+  // key (`kash health`) goes on without it.
+  let apiKey = opts.omitApiKey === true ? undefined : config.apiKey;
+  if (apiKey !== undefined) {
+    if (opts.requireAuth === true) assertKeyMatchesHost(apiKey, baseUrl);
+    else if (isKeyForOtherEnvironment(apiKey, baseUrl)) apiKey = undefined;
+  }
+
   const client = new KashClient({
-    ...(config.apiKey === undefined || opts.omitApiKey === true ? {} : { apiKey: config.apiKey }),
+    ...(apiKey === undefined ? {} : { apiKey }),
     baseUrl,
     ...(globals?.maxRetries === undefined ? {} : { maxRetries: globals.maxRetries }),
     ...(globals?.timeoutMs === undefined ? {} : { timeoutMs: globals.timeoutMs }),

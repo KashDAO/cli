@@ -28,6 +28,7 @@ import { colorStatus, formatUsdcDecimal } from '../../utils/formatting.js';
 import { accountOption, actsForAccount, readGlobals } from '../../utils/global-options.js';
 import { withIdempotencyOptions, type IdempotencyFlags } from '../../utils/idempotency.js';
 import { prepareMoneyRequest } from '../../utils/money-request.js';
+import { nextCommand } from '../../utils/next-command.js';
 import { log, print, printJson, style } from '../../utils/output.js';
 
 type ConfirmOptions = IdempotencyFlags & {
@@ -62,7 +63,7 @@ Examples:
       const request = prepareMoneyRequest(cmd, {
         subject: 'the confirmation',
         done: 'accepted',
-        check: `kash trade status ${id}`,
+        check: ['trade', 'status', id],
         flags: options,
         replayArgs: options.tokenStdin === true ? [id] : [id, '--token-stdin'],
       });
@@ -88,7 +89,9 @@ Examples:
       log.success(`Trade ${trade.id} confirmed.`);
       print(`  ${style.dim('Status     ')} ${colorStatus(trade.status)}`);
       print(`  ${style.dim('Amount     ')} ${formatUsdcDecimal(trade.amount)}`);
-      log.info("Run 'kash trade status <id> --poll' to follow it to completion.");
+      log.info(
+        `Follow it to completion with: ${nextCommand(['trade', 'status', trade.id, '--poll'])}`
+      );
     }
   );
 

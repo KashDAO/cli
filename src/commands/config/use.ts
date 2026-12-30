@@ -13,9 +13,15 @@
 
 import { Command } from 'commander';
 
-import { CliValidationError, toCliError } from '../../errors.js';
-import { readWholeFile, setCurrentProfile } from '../../utils/config-store.js';
+import { toCliError } from '../../errors.js';
+import {
+  readWholeFile,
+  setCurrentProfile,
+  unknownProfileError,
+  validateProfileName,
+} from '../../utils/config-store.js';
 import { readGlobals } from '../../utils/global-options.js';
+import { nextCommand } from '../../utils/next-command.js';
 import { log, printJson } from '../../utils/output.js';
 
 type UseProfileOptions = {
@@ -57,16 +63,21 @@ Notes:
     try {
       const file = await readWholeFile(configPathOpt);
       knownProfiles = Object.keys(file.profiles).sort();
+      // `--allow-new` would refuse such a name too: say so now, without it.
+      validateProfileName(
+        profile,
+        'the command line',
+        knownProfiles.includes(profile) || file.currentProfile === profile
+      );
     } catch (cause) {
       throw toCliError(cause);
     }
 
     if (!knownProfiles.includes(profile) && options.allowNew !== true) {
-      const known = knownProfiles.length === 0 ? '(none yet)' : knownProfiles.join(', ');
-      throw new CliValidationError(
-        `Profile "${profile}" does not exist.`,
-        `Known profiles: ${known}. Pass --allow-new to create + switch to a fresh profile (you'll then need to populate it with \`kash auth set-key --profile ${profile}\`).`,
-        'profile'
+      throw unknownProfileError(
+        profile,
+        knownProfiles,
+        ` Pass --allow-new to create + switch to a fresh profile (you'll then need to populate it with \`${nextCommand('auth set-key', { profile })}\`).`
       );
     }
 
@@ -91,6 +102,6 @@ Notes:
     }
     log.success(`Active profile is now "${profile}".`);
     if (!knownProfiles.includes(profile)) {
-      log.info(`Profile is empty. Populate it with: kash auth set-key --profile ${profile}`);
+      log.info(`Profile is empty. Populate it with: ${nextCommand('auth set-key', { profile })}`);
     }
   });

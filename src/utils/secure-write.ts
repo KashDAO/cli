@@ -28,7 +28,7 @@
  */
 
 import { randomBytes } from 'node:crypto';
-import { chmod, lstat, open, rename, unlink, type FileHandle } from 'node:fs/promises';
+import { chmod, lstat, open, rename, stat, unlink, type FileHandle } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
 import { CliConfigurationError } from '../errors.js';
@@ -82,6 +82,63 @@ export async function writeFileAtomic(
   await syncDirectory(dirname(path));
   // The temp file was created at `mode` less the umask; set it exactly.
   await chmodBestEffort(path, mode);
+}
+
+/** A new file held open for a secret that does not exist yet. */
+export type ReservedFile = {
+  readonly path: string;
+  /**
+   * Write `contents` and flush them, if `path` still names this file. When the
+   * write, the flush or that check fails, the file is emptied again. When only
+   * closing the file or flushing its folder fails, it still holds `contents`:
+   * a caller that reports the value as lost must {@link discard} the file.
+   */
+  readonly save: (contents: string) => Promise<void>;
+  /** Close and delete the file, unless `path` has come to name another. */
+  readonly discard: () => Promise<void>;
+};
+
+/**
+ * Create `path` empty at `0600` and hold it open, for a value that can be
+ * received only once: a path that cannot be written fails here, before the
+ * value is asked for. Created exclusively, so a file or a link already there
+ * is refused (`EEXIST`) and never written through.
+ */
+export async function reserveOwnerOnlyFile(path: string): Promise<ReservedFile> {
+  const handle = await open(path, 'wx', OWNER_ONLY_MODE);
+  const isStillAtPath = async (own: { dev: number; ino: number }): Promise<boolean> => {
+    const found = await stat(path).catch(() => undefined);
+    return found?.dev === own.dev && found.ino === own.ino;
+  };
+  const own = await handle.stat();
+  // Created at the mode less the umask; set it exactly.
+  await chmodBestEffort(path, OWNER_ONLY_MODE);
+  return {
+    path,
+    save: async (contents) => {
+      const assertStillAtPath = async (): Promise<void> => {
+        if (await isStillAtPath(own)) return;
+        throw new CliConfigurationError(`${path} was moved or deleted while the command ran.`);
+      };
+      try {
+        await assertStillAtPath();
+        await handle.writeFile(contents, 'utf8');
+        await handle.sync();
+        await assertStillAtPath();
+      } catch (cause) {
+        // Through the handle: the path may name another file, or none.
+        await handle.truncate(0).catch(() => undefined);
+        await handle.close().catch(() => undefined);
+        throw cause;
+      }
+      await handle.close();
+      await syncDirectory(dirname(path));
+    },
+    discard: async () => {
+      await handle.close().catch(() => undefined);
+      if (await isStillAtPath(own)) await unlink(path).catch(() => undefined);
+    },
+  };
 }
 
 /**

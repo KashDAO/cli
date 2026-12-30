@@ -15,6 +15,7 @@
 
 import { afterAll, describe, expect, it } from 'vitest';
 
+import { bareCommands } from '../support/bare-commands.js';
 import { kashAt, type Run } from '../support/run-kash.js';
 import { REQUEST_ID, StubApi, type Step } from '../support/stub-api.js';
 
@@ -53,20 +54,18 @@ async function serve(...script: Step[]) {
   const api = new StubApi(script);
   stubs.push(api);
   const baseUrl = await api.start();
-  const { start, run } = kashAt(baseUrl, { KASH_API_KEY: `kash_test_${'a'.repeat(32)}` });
-  return { api, start, kash: run };
+  const {
+    start,
+    run,
+    script: shell,
+  } = kashAt(baseUrl, { KASH_API_KEY: `kash_test_${'a'.repeat(32)}` });
+  return { api, start, kash: run, script: shell };
 }
 
 /** The error envelope, the last JSON record on stdout. */
 function failureOf(run: Run): Failure {
   const last = run.stdout.trim().split('\n').at(-1) ?? '';
   return (JSON.parse(last) as { error: Failure }).error;
-}
-
-/** Split a printed command as a shell would; these need no quoting. */
-function argvOf(command: string): string[] {
-  expect(command.startsWith('kash ')).toBe(true);
-  return command.split(' ').slice(1);
 }
 
 /** Text that would tell someone a request that may have been sent was not. */
@@ -124,7 +123,9 @@ describe('kash with-retry runs one request', () => {
     expect(failureOf(run)).toMatchObject({
       code: 'ACCEPTED_NOT_FINISHED',
       recoverable: false,
-      actions: [{ command: `kash trade status ${id} --poll` }],
+      actions: [
+        { command: expect.stringMatching(new RegExp(` trade status ${id} --poll$`)) as string },
+      ],
     });
   });
 
@@ -231,7 +232,7 @@ describe('a money command whose answer is lost', () => {
   it.concurrent.each(
     commands.flatMap((c) => lost.map((step) => [c[0], step, c[1], c[2]] as const))
   )('%s, %s: unknown, and the printed command repeats it', async (_name, step, args, check) => {
-    const { api, kash } = await serve(step as Step, 'ok');
+    const { api, kash, script } = await serve(step as Step, 'ok');
     const run = await kash(...ONCE, ...args, ...JSON_OUT);
 
     expect(run.status).toBe(3);
@@ -239,7 +240,7 @@ describe('a money command whose answer is lost', () => {
     expect(failure).toMatchObject({ code: 'OUTCOME_UNKNOWN', recoverable: false });
     expect(failure.idempotencyKey).toBe(api.writes[0]?.key);
     expect(run.stdout + run.stderr).not.toMatch(SAYS_NOTHING_HAPPENED);
-    expect(failure.actions[0]?.command).toBe(check);
+    expect(bareCommands(failure.actions[0]?.command)).toBe(check);
 
     // The identity was on stderr before the request left.
     const announced = JSON.parse(run.stderr.trim().split('\n')[0] ?? '') as Record<string, string>;
@@ -250,8 +251,10 @@ describe('a money command whose answer is lost', () => {
       replay,
     });
 
-    const again = await kash(...argvOf(replay));
-    expect(again.status).toBe(0);
+    // Followed as printed, by a shell that has the same key set.
+    const again = await script('bash', ['-c', replay]);
+    expect(again, again.stderr).toMatchObject({ status: 0 });
+    expect(new Set(api.writes.map((write) => write.apiKey)).size).toBe(1);
     expect(api.done.size).toBe(1);
     expect(api.writes.length).toBe(2);
   });
@@ -262,7 +265,7 @@ describe('a money command whose answer is lost', () => {
     const run = await kash(...ONCE, 'trade', 'confirm', id, TOKEN, ...JSON_OUT);
     expect(run.status).toBe(3);
     const failure = failureOf(run);
-    expect(failure.actions[0]?.command).toBe(`kash trade status ${id}`);
+    expect(bareCommands(failure.actions[0]?.command)).toBe(`kash trade status ${id}`);
     expect(failure.actions[1]?.command).toContain(`trade confirm ${id} --token-stdin`);
     expect(run.stdout + run.stderr).not.toContain(TOKEN);
   });
@@ -315,7 +318,7 @@ describe('a money command the API refuses at once', () => {
     const run = await kash(...ONCE, ...WITHDRAW, '--idempotency-key', 'w-1', ...JSON_OUT);
     const failure = failureOf(run);
     expect(failure.suggestion).not.toMatch(SAYS_NOTHING_HAPPENED);
-    expect(failure.suggestion).toContain('kash withdrawals list');
+    expect(bareCommands(failure.suggestion)).toContain('kash withdrawals list');
     expect(failure.idempotencyKey).toBe('w-1');
   });
 

@@ -21,6 +21,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toCliError, type CliError } from '../../src/errors.js';
 import { configureOutput } from '../../src/utils/output.js';
 
+import { bareCommands } from '../support/bare-commands.js';
+
 import {
   API_KEY,
   SECRET,
@@ -281,7 +283,7 @@ describe('kash account rotate-secret', () => {
       err = toCliError(cause);
     }
     expect(err?.code).toBe('INVALID_INPUT');
-    expect(err?.suggestion).toContain('kash account rotate-secret');
+    expect(bareCommands(err?.suggestion)).toContain('kash account rotate-secret');
     expect(mockClient.accounts.issueKey).not.toHaveBeenCalled();
   });
 });

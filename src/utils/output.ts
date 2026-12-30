@@ -92,6 +92,14 @@ export function print(line: string): void {
 }
 
 /**
+ * Print a line of human output that `--quiet` must not hide: where a value
+ * that the API returns only once was saved.
+ */
+export function printAlways(line: string): void {
+  process.stdout.write(`${line}\n`);
+}
+
+/**
  * Print a JSON payload to stdout. Always runs, regardless of quiet
  * mode — `--json --quiet` is the recommended AI-agent shape and
  * silently dropping the data would be the worst possible failure.
@@ -123,10 +131,16 @@ export function printJson(value: unknown): void {
 
 /**
  * Print a JSON payload without `--filter` or `--fields`: the error envelope,
- * whose code and recovery fields a projection of the data must never drop.
+ * whose code and recovery fields a projection of the data must never drop,
+ * and an answer that carries a value returned only once, or its file.
  */
-export function printJsonWhole(value: unknown, compact = quiet): void {
-  process.stdout.write(`${JSON.stringify(value, jsonReplacer, compact ? undefined : 2)}\n`);
+export function printJsonWhole(value: unknown): void {
+  process.stdout.write(jsonText(value));
+}
+
+/** The text {@link printJsonWhole} writes. */
+export function jsonText(value: unknown, compact = quiet): string {
+  return `${JSON.stringify(value, jsonReplacer, compact ? undefined : 2)}\n`;
 }
 
 /**

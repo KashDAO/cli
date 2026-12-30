@@ -28,8 +28,12 @@ import {
   type ResolvedConfig,
 } from './config-store.js';
 import { parsePositiveInt } from './global-options.js';
+import { shellQuote } from './invocation.js';
+import { nextCommand, type CommandKey } from './next-command.js';
 import { isQuiet, log, print, style } from './output.js';
 import { errorCode } from './physical-path.js';
+import { holdsCredential } from './scrub.js';
+import { rotateSecretWith } from './secret-files.js';
 
 import type { AgentAccountSnapshot, KeyRequestPending } from './agent-account-store.js';
 import type { GlobalOptions } from './global-options.js';
@@ -57,9 +61,13 @@ const MAX_SCOPES = ACCOUNT_KEY_SCOPES.length;
 /** A Unicode control character: the API refuses them in names. */
 const CONTROL_CHARACTER = /\p{Cc}/u;
 
+/** The words of a recovery: its name is the caller's to choose. */
+const RECOVER = 'recover --name <name>';
+
 /** The suggestion when a profile holds no agent account. */
-export const NO_AGENT_ACCOUNT_SUGGESTION =
-  "Keys for a person's account are made in the webapp; an agent account starts with kash signup.";
+export function noAgentAccountAdvice(): string {
+  return `Keys for a person's account are made in the webapp; an agent account starts with \`${nextCommand('signup --accept-terms <YYYY-MM-DD>')}\`.`;
+}
 
 /** A profile's agent account, as the account-secret routes need it. */
 export type AgentAccount = {
@@ -88,13 +96,13 @@ export async function loadAgentAccount(
   if (config.signupId === undefined || config.accountSecret === undefined) {
     throw new CliConfigurationError(
       `Profile "${config.profile}" holds no agent account.`,
-      NO_AGENT_ACCOUNT_SUGGESTION
+      noAgentAccountAdvice()
     );
   }
   if (config.secretRotationPending !== undefined && options.rotation !== true) {
     throw new CliValidationError(
       `A rotation of the account secret of profile "${config.profile}" did not finish: until it does, this command cannot tell which secret opens the account.`,
-      'Re-run kash account rotate-secret to finish it.'
+      `Run \`${nextCommand('account rotate-secret')}\` to finish it.`
     );
   }
   return {
@@ -131,6 +139,14 @@ export function checkName(value: string, flag: string): string {
       flag
     );
   }
+  if (holdsCredential(value)) {
+    // Not repeated: Kash stores a name and shows it in every list.
+    throw new CliValidationError(
+      `--${flag} is a key or a secret, not a name. Nothing was sent to Kash.`,
+      'Choose a short name that says what it is for.',
+      flag
+    );
+  }
   return value;
 }
 
@@ -151,7 +167,7 @@ export function parseWebhookUrl(raw: string | undefined): string | undefined {
   if (raw.length > WEBHOOK_URL_MAX_LENGTH || (protocol !== 'https:' && protocol !== 'http:')) {
     throw new CliValidationError(
       `--webhook-url must be an absolute https URL of at most ${String(WEBHOOK_URL_MAX_LENGTH)} characters.`,
-      "The key's webhooks are delivered there, signed with the secret printed once.",
+      "The key's webhooks are delivered there, signed with a secret of the key's own.",
       'webhook-url'
     );
   }
@@ -190,14 +206,23 @@ export function parseListLimit(raw: string | undefined): number | undefined {
 }
 
 /**
- * Print a key's webhook signing secret, which the API returns once, in the
- * answer that issued the key. Nothing when the key has no webhook URL.
+ * Print a key's webhook signing secret, for `--show-key` and `--show-secret`.
+ * The API returns it once, in the answer that issued the key. Nothing when
+ * the key has no webhook URL. `key` is where the new key was kept; a key that
+ * was only printed is named by its id, for no command can send it.
  */
-export function printWebhookSecret(issuedOnce: string | undefined): void {
+export function printWebhookSecret(
+  issuedOnce: string | undefined,
+  key: CommandKey | { readonly printedKeyId: string }
+): void {
   if (issuedOnce === undefined) return;
   print(`  ${style.dim('Webhook secret')} ${issuedOnce}`);
+  const again =
+    typeof key === 'object' && 'printedKeyId' in key
+      ? `If you lose it, save key ${key.printedKeyId} in a private file and rotate the secret with that key.`
+      : `This makes a new one: ${rotateSecretWith(key)}`;
   log.warn(
-    'The webhook signing secret is shown once: store it in your webhook receiver now. kash webhooks rotate-secret makes a new one.'
+    `The webhook signing secret is shown once: store it in your webhook receiver now. ${again}`
   );
 }
 
@@ -380,7 +405,7 @@ export function keyNotConfirmedError(keyId: string, profile: string, cause: unkn
     {
       code: 'CONFLICT',
       recoverable: true,
-      suggestion: `Check the account's keys with \`kash keys list\`. If ${keyId} is still active, revoke it with \`kash keys revoke ${keyId}\`: nobody holds it. Then re-run the command if it still applies.`,
+      suggestion: `Check the account's keys with \`${nextCommand('keys list')}\`. If ${keyId} is still active, revoke it with \`${nextCommand(['keys', 'revoke', keyId])}\`: nobody holds it. Then re-run the command if it still applies.`,
       actionsOverride: [],
       cause,
     }
@@ -487,7 +512,7 @@ async function forgetOnRefusal<T>(
         );
       } catch (clearCause) {
         log.warn(
-          `Could not clear the refused key request from the profile (${failureCode(clearCause)}); the next key command repeats it with the same Idempotency-Key, or run kash recover.`
+          `Could not clear the refused key request from the profile (${failureCode(clearCause)}); the next key command repeats it with the same Idempotency-Key, or run \`${nextCommand(RECOVER)}\`.`
         );
       }
     }
@@ -555,7 +580,7 @@ async function resumableKey(
   if (pending.action === 'recover' && action === 'issue') {
     throw new CliValidationError(
       'A recovery of this account did not finish: it may have revoked every key and issued one that is not stored.',
-      `Re-run kash recover --name "${pending.name}"${requestFlags(pending)} to finish it.`
+      `Run \`${nextCommand(['recover', '--name', pending.name, ...requestFlags(pending)])}\` to finish it.`
     );
   }
   const expired = Date.now() - Date.parse(pending.createdAt) > PENDING_KEY_REQUEST_MAX_AGE_MS;
@@ -566,8 +591,7 @@ async function resumableKey(
       `A key request of this profile ("${pending.name}") started at ${pending.createdAt} did not finish, and the API keeps a request's record for 24 hours only.`,
       {
         code: 'CONFLICT',
-        suggestion:
-          'That request may have issued a key that nobody holds. List the keys with `kash keys list` and revoke any you do not hold with `kash keys revoke <keyId>`, or replace every key with `kash recover`. The unfinished request is dropped, so the next command starts afresh.',
+        suggestion: `That request may have issued a key that nobody holds. List the keys with \`${nextCommand('keys list')}\` and revoke any you do not hold with \`${nextCommand('keys revoke <keyId>')}\`, or replace every key with \`${nextCommand(RECOVER)}\`. The unfinished request is dropped, so the next command starts afresh.`,
         actionsOverride: [],
       }
     );
@@ -579,17 +603,18 @@ async function resumableKey(
   ) {
     throw new CliValidationError(
       `An earlier key request of this profile ("${pending.name}", ${pending.scopes === undefined ? 'the default scopes' : pending.scopes.join(',')}${pending.webhookUrl === undefined ? '' : `, webhooks to ${pending.webhookUrl}`}) did not finish.`,
-      `Re-run the command with that name${requestFlags(pending)} to finish it, or run kash recover.`
+      `Re-run the command with ${['--name', pending.name, ...requestFlags(pending)].map(shellQuote).join(' ')} to finish it, or run \`${nextCommand(RECOVER)}\`.`
     );
   }
   return { ...state, keyRequestPending: pending };
 }
 
 /** The flags that repeat a pending request's scopes and webhook URL. */
-function requestFlags(pending: KeyRequestPending): string {
-  const scopes = pending.scopes === undefined ? '' : ` --scopes ${pending.scopes.join(',')}`;
-  const webhook = pending.webhookUrl === undefined ? '' : ` --webhook-url "${pending.webhookUrl}"`;
-  return `${scopes}${webhook}`;
+function requestFlags(pending: KeyRequestPending): string[] {
+  return [
+    ...(pending.scopes === undefined ? [] : ['--scopes', pending.scopes.join(',')]),
+    ...(pending.webhookUrl === undefined ? [] : ['--webhook-url', pending.webhookUrl]),
+  ];
 }
 
 /** The API compares scopes as a set: the order they were passed in does not matter. */
@@ -604,7 +629,7 @@ function replayedTwice(signupId: string): CliError {
     'The API answered two requests in a row from earlier ones; no key was issued.',
     {
       code: 'CONFLICT',
-      suggestion: `List the account's keys with \`kash keys list\` and re-run the command. If it happens again, contact ${SUPPORT_EMAIL} with the sign-up id ${signupId}.`,
+      suggestion: `List the account's keys with \`${nextCommand('keys list')}\` and re-run the command. If it happens again, contact ${SUPPORT_EMAIL} with the sign-up id ${signupId}.`,
     }
   );
 }
@@ -664,7 +689,7 @@ export function toAgentAccountCliError(
       );
     case 'ACTIVE_KEY_LIMIT_REACHED':
       return withAdvice(
-        'The account holds as many active keys as it may (5). Revoke one with `kash keys revoke <keyId>` (see `kash keys list`), or run `kash recover`.'
+        `The account holds as many active keys as it may (5). Revoke one with \`${nextCommand('keys revoke <keyId>')}\` (see \`${nextCommand('keys list')}\`), or run \`${nextCommand(RECOVER)}\`.`
       );
     case 'SDK_POLL_TIMEOUT':
       return withAdvice(

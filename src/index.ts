@@ -15,7 +15,12 @@
  * built only when the user actually asks for a real command.
  */
 
-import { closedPipeStatusOf, endRunOnClosedPipe, setClosedPipeStatus } from './utils/closed-pipe.js';
+import {
+  closedPipeStatusOf,
+  endRunOnClosedPipe,
+  setClosedPipeStatus,
+  show,
+} from './utils/closed-pipe.js';
 import { isDebugOn, shouldPromoteDebug } from './utils/debug-hint.js';
 import { CLI_VERSION } from './version.js';
 
@@ -181,9 +186,13 @@ const { withdrawCommand } = await import('./commands/withdraw.js');
 const { withdrawalsCommand } = await import('./commands/withdrawals/index.js');
 const { createCompletionCommand, initCompletion } = await import('./completion.js');
 const { EXIT_CODES, toCliError } = await import('./errors.js');
-const { assertAccountApplies, commandPath, readGlobals } = await import('./utils/global-options.js');
+const { noteRunIdentity } = await import('./utils/client.js');
+const { assertAccountApplies, assertKeyFromApplies, commandPath, readGlobals } =
+  await import('./utils/global-options.js');
 const { DOCS_URL } = await import('./utils/intro.js');
-const { configureOutput, log, printJsonWhole } = await import('./utils/output.js');
+const { nextCommand } = await import('./utils/next-command.js');
+const { configureOutput, jsonText, log } = await import('./utils/output.js');
+const { scrubError, scrubUsageErrors } = await import('./utils/scrub.js');
 
 import type { CliError } from './errors.js';
 
@@ -214,6 +223,11 @@ program
   .option(
     '--config <path>',
     'use an explicit config file path instead of ~/.kash/config.json (overrides KASH_CONFIG)'
+  )
+  .option(
+    '--key-from <source>',
+    'send only the key from this source, and stop if it holds none: profile (at the address of ' +
+      'the profile or --base-url; KASH_BASE_URL is ignored), env (KASH_API_KEY) or file:<path>'
   )
   // SDK overrides — useful for staging tests, CI matrix builds, agent retry tuning
   .option('--base-url <url>', 'override the API base URL for this invocation only')
@@ -247,7 +261,9 @@ program
       fields: globals.fields,
       filter: globals.filter,
     });
+    noteRunIdentity(globals);
     assertAccountApplies(actionCommand, globals);
+    assertKeyFromApplies(actionCommand, globals);
     setClosedPipeStatus(closedPipeStatusOf(commandPath(actionCommand)));
   })
   .addHelpText(
@@ -331,6 +347,9 @@ program.addCommand(createCompletionCommand());
 const { attachDocsFooters } = await import('./utils/help-footer.js');
 attachDocsFooters(program);
 
+// Commander writes its usage errors itself, before the boundary below.
+scrubUsageErrors(program);
+
 // Initialize shell completion before parseAsync — omelette needs to
 // see the args first to detect a completion request. Now async because
 // `initCompletion` lazy-imports omelette only when the args look like
@@ -346,15 +365,22 @@ try {
   // still calls `process.exit` because we want a deterministic exit
   // code; data loss isn't a concern when we already failed.
 } catch (rawError) {
-  const error = toCliError(rawError);
+  const error = scrubError(toCliError(rawError));
   // Clean exits (e.g. `--help` and `--version` short-circuits surfaced
   // via Commander's `exitOverride`) bypass the error renderer — they
   // already wrote their output to stdout and there's nothing to add.
   if (error.code === 'NOOP' && error.exitCode === EXIT_CODES.OK) {
     process.exit(0);
   }
-  setClosedPipeStatus(error.exitCode);
-  emitError(error);
+  // With --json the error goes to stdout. When nobody reads that, stderr still
+  // says it: it can name a key that is live and that nobody holds.
+  setClosedPipeStatus(
+    error.exitCode,
+    hasFlag('--json')
+      ? [`[${error.code}] ${error.message}`, error.suggestion].filter(Boolean).join(' ')
+      : undefined
+  );
+  await emitError(error);
   process.exit(error.exitCode);
 }
 
@@ -370,10 +396,11 @@ try {
  * raw argv for `--json` / `--quiet`) so the original error is still
  * surfaced cleanly.
  */
-function emitError(error: CliError): void {
+async function emitError(error: CliError): Promise<void> {
   const json = hasFlag('--json');
   if (json) {
-    printJsonWhole(error.toEnvelope(), hasFlag('--quiet'));
+    // Waits for the reader: the run exits next, and a closed output is said on stderr.
+    await show(process.stdout, jsonText(error.toEnvelope(), hasFlag('--quiet')));
     return;
   }
   log.error(`[${error.code}] ${error.message}`);
@@ -401,7 +428,7 @@ function emitError(error: CliError): void {
   // when the code itself isn't in the catalog (UNEXPECTED, etc.) to
   // avoid pointing the user at an empty page.
   if (error.code !== 'UNEXPECTED') {
-    log.detail('More', `kash explain ${error.code}`);
+    log.detail('More', nextCommand(['explain', error.code]));
   }
   // For non-trivial failures, surface --debug as the next-step lever.
   // It enables verbose request/response logging on the SDK's HTTP

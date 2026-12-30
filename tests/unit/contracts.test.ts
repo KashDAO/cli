@@ -309,7 +309,8 @@ describe('contract: no option of any command takes the account secret (AS-70)', 
       (flag) =>
         /secret/i.test(flag) &&
         !flag.startsWith('kash webhooks ') &&
-        !flag.endsWith(' --include-secrets')
+        // Switches, which take no value: what the command prints, not what it reads.
+        !/ --(include-secrets|show-secret)$/.test(flag)
     );
     expect(offenders).toEqual([]);
   });

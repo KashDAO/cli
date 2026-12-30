@@ -11,7 +11,7 @@ export function shellQuote(word: string): string {
 }
 
 /**
- * The words of `cmd` as it was run: its path, `args`, then every option
+ * The words of `cmd` as it was run, without `kash`: its path, `args`, then every option
  * given on the command line but those in `drop` (attribute names). Pass
  * `args` when an argument of the command can hold a secret.
  */
@@ -25,7 +25,7 @@ export function commandLine(
   const path: string[] = [];
   const options: string[] = [];
   for (let c: Command | null = cmd; c !== null; c = c.parent) {
-    path.unshift(c.parent === null ? 'kash' : c.name());
+    if (c.parent !== null) path.unshift(c.name());
     for (const option of c.options) {
       if (!drop.includes(option.attributeName())) options.push(...optionWords(c, option));
     }

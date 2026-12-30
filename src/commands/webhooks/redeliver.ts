@@ -9,6 +9,7 @@ import { CliValidationError, toCliError } from '../../errors.js';
 import { buildClient } from '../../utils/client.js';
 import { formatDate, shortId } from '../../utils/formatting.js';
 import { readGlobals } from '../../utils/global-options.js';
+import { nextCommand } from '../../utils/next-command.js';
 import { log, print, printJson, style } from '../../utils/output.js';
 import { isUuid } from '../../utils/uuid.js';
 
@@ -28,7 +29,7 @@ Examples:
     if (!isUuid(eventId)) {
       throw new CliValidationError(
         `<eventId> must be a UUID.`,
-        `Got "${eventId}". Look up the id in \`kash webhooks list --json --quiet | jq -r '.data[].id'\`.`,
+        `Got "${eventId}". It is an \`id\` in the answer of \`${nextCommand('webhooks list --json --quiet')}\`.`,
         'eventId'
       );
     }

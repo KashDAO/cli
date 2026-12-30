@@ -8,6 +8,7 @@
  */
 
 import { colorStatus, formatUsdcAtomic, formatWad, shortId } from '../../utils/formatting.js';
+import { nextCommand } from '../../utils/next-command.js';
 import { log, print, style } from '../../utils/output.js';
 import { decimalToAtomicUsdc, decimalToAtomicWad } from '../../utils/trade-input.js';
 
@@ -43,11 +44,11 @@ export function renderQuote(quote: Quote & (QuoteBuyDetail | QuoteSellDetail)): 
   // trade takes `--amount` in USDC (the documented API contract).
   if (quote.action === 'buy') {
     log.info(
-      `To execute: kash trade buy ${quote.market.id} --outcome ${String(quote.outcomeIndex)} --amount <usdc>`
+      `To execute: ${nextCommand(['trade', 'buy', quote.market.id, '--outcome', String(quote.outcomeIndex)])} --amount <usdc>`
     );
   } else {
     log.info(
-      `To execute: kash trade sell ${quote.market.id} --outcome ${String(quote.outcomeIndex)} --amount <usdc>  (USDC target, not tokens-in)`
+      `To execute: ${nextCommand(['trade', 'sell', quote.market.id, '--outcome', String(quote.outcomeIndex)])} --amount <usdc>  (USDC target, not tokens-in)`
     );
   }
 }

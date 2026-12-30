@@ -154,7 +154,9 @@ describe('an attempt of kash with-retry', () => {
     const crash =
       'const send=fetch;if(process.send)globalThis.fetch=(...a)=>(setTimeout(()=>process.exit(7),300),send(...a))';
     const { api, kash } = await serveWith(
-      { NODE_OPTIONS: `--import=${TSX} --import=data:text/javascript,${encodeURIComponent(crash)}` },
+      {
+        NODE_OPTIONS: `--import=${TSX} --import=data:text/javascript,${encodeURIComponent(crash)}`,
+      },
       'stall'
     );
     const run = await kash.run(...WITH_RETRY, ...BUY, '--json');

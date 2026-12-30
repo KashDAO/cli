@@ -40,6 +40,7 @@ import { CliError, causeMessage } from '../errors.js';
 
 import { failureCode, toAgentAccountCliError } from './agent-account.js';
 import { ConfigChangedError, updateAgentAccount } from './config-store.js';
+import { nextCommand } from './next-command.js';
 import { log } from './output.js';
 
 import type { AgentAccountSnapshot, SecretRotationPending } from './agent-account-store.js';
@@ -82,7 +83,7 @@ export async function rotateAccountSecret(
       {
         code: 'CONFLICT',
         suggestion:
-          'Finish it first (re-run kash signup, kash keys create or kash recover as it was run), then rotate.',
+          'Finish it first: re-run the sign-up, key or recovery command as it was run. Then rotate.',
         actionsOverride: [],
       }
     );
@@ -209,18 +210,20 @@ async function send(
   return { rotatedAt };
 }
 
-const KEPT_BOTH =
-  "The profile keeps both the old and the new account secret. Re-run kash account rotate-secret: it finishes this rotation, or finds which secret opens the account. Until then do not delete the profile's account file.";
+const finishRotation = (): string => nextCommand('account rotate-secret');
+
+const keptBothAdvice = (): string =>
+  `The profile keeps both the old and the new account secret. Run \`${finishRotation()}\`: it finishes this rotation, or finds which secret opens the account. Until then do not delete the profile's account file.`;
 
 function keptBothError(message: string, cause?: unknown): CliError {
   return new CliError(message, {
     code: 'CONFLICT',
     recoverable: true,
-    suggestion: KEPT_BOTH,
+    suggestion: keptBothAdvice(),
     actionsOverride: [
       {
         type: 'run_command',
-        command: 'kash account rotate-secret',
+        command: finishRotation(),
         description: 'Finish the rotation.',
       },
     ],
@@ -234,7 +237,7 @@ function keptBoth(cause: unknown): CliError {
   const mapped = toAgentAccountCliError(cause, {});
   return mapped.with({
     recoverable: true,
-    suggestion: [mapped.suggestion, KEPT_BOTH].filter(Boolean).join(' '),
+    suggestion: [mapped.suggestion, keptBothAdvice()].filter(Boolean).join(' '),
   });
 }
 
@@ -256,8 +259,7 @@ async function adopt(pending: PendingState, writeOptions: WriteOptions): Promise
       {
         code: 'CONFLICT',
         recoverable: true,
-        suggestion:
-          'Re-run kash account rotate-secret: while the new secret is still in the profile as a pending rotation, it is stored.',
+        suggestion: `Run \`${finishRotation()}\`: while the new secret is still in the profile as a pending rotation, it is stored.`,
         actionsOverride: [],
         cause,
       }
@@ -287,7 +289,7 @@ async function forget(pending: PendingState, writeOptions: WriteOptions): Promis
     await clear(pending, writeOptions);
   } catch (cause) {
     log.warn(
-      `Could not clear the refused rotation from the profile (${failureCode(cause)}); the next kash account rotate-secret checks it first.`
+      `Could not clear the refused rotation from the profile (${failureCode(cause)}); the next rotation of the account secret checks it first.`
     );
   }
 }

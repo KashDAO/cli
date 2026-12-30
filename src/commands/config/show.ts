@@ -28,6 +28,7 @@ Examples:
     const config = await readConfig({
       ...(globals.profile === undefined ? {} : { profile: globals.profile }),
       ...(globals.configPath === undefined ? {} : { configPath: globals.configPath }),
+      keyFrom: globals.keyFrom,
     });
     // The secret never leaves this view: an id, whether one is stored, and its file.
     const agentAccount = agentAccountView(config);

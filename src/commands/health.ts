@@ -96,6 +96,7 @@ Examples:
         const cfg = await readConfig({
           ...(globals.profile === undefined ? {} : { profile: globals.profile }),
           ...(globals.configPath === undefined ? {} : { configPath: globals.configPath }),
+          keyFrom: globals.keyFrom,
         });
         suggestion = buildHealthFailureSuggestion(cfg.baseUrl);
       } catch {

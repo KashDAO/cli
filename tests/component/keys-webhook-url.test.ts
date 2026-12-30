@@ -2,14 +2,16 @@
  * `--webhook-url` on `kash keys create` and `kash recover`, and
  * `withdrawals:write` in `--scopes` (AM-51): the URL reaches the request,
  * the pending key request records it so a resume repeats the same body, and
- * the signing secret the API returns once is printed once.
+ * the signing secret the API returns once is saved, or printed when asked.
  *
  * Mutations (owed for the combined pass): drop `webhookUrl` from
- * `keyRequestBody` -> "keys create sends the webhook URL and prints its
- * secret once"; drop the `webhookUrl` comparison in `resumableKey` -> "a
+ * `keyRequestBody` -> "keys create sends the webhook URL and, with
+ * --show-key, prints its secret once"; drop the `webhookUrl` comparison in `resumableKey` -> "a
  * pending request with another webhook URL is refused"; restore a scope cap
- * of 8 -> "nine scopes, withdrawals:write among them, are accepted".
+ * of 8 -> "every user scope at once, withdrawals:write among them".
  */
+
+import { readFileSync, writeFileSync } from 'node:fs';
 
 import { ACCOUNT_KEY_SCOPES } from '@kashdao/sdk/accounts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -22,6 +24,7 @@ import {
   SECRET,
   SIGNUP_ID,
   STAGING,
+  fileMode,
   issued,
   makeAgentClient,
   readProfile,
@@ -103,10 +106,10 @@ describe('--webhook-url and withdrawals:write', () => {
     process.env = { ...originalEnv };
   });
 
-  it('keys create sends the webhook URL and prints its secret once', async () => {
+  it('keys create sends the webhook URL and, with --show-key, prints its secret once', async () => {
     mockClient.accounts.issueKey.mockResolvedValueOnce(withWebhookSecret(issued()));
 
-    await run(createKeyCommand, path, ['--name', 'listener', '--webhook-url', HOOK]);
+    await run(createKeyCommand, path, ['--name', 'listener', '--webhook-url', HOOK, '--show-key']);
 
     expect(mockClient.accounts.issueKey.mock.calls[0]?.[1]).toEqual({
       accountSecret: SECRET,
@@ -117,13 +120,37 @@ describe('--webhook-url and withdrawals:write', () => {
     expect(shown.split(WEBHOOK_SECRET)).toHaveLength(2);
   });
 
-  it('recover sends the webhook URL and returns the secret in --json', async () => {
+  it('recover sends the webhook URL and, with --show-secret, returns the secret in --json', async () => {
     mockClient.accounts.recover.mockResolvedValueOnce(withWebhookSecret(recovered(1)));
 
-    await run(recoverCommand, path, ['--name', 'r', '--webhook-url', HOOK, '--yes'], ['--json']);
+    const argv = ['--name', 'r', '--webhook-url', HOOK, '--yes', '--show-secret'];
+    await run(recoverCommand, path, argv, ['--json']);
 
     expect(mockClient.accounts.recover.mock.calls[0]?.[1]).toMatchObject({ webhookUrl: HOOK });
     expect(parseJsonStdout(capture)).toMatchObject({ webhookSecret: WEBHOOK_SECRET });
+  });
+
+  it.each([
+    ['human', []],
+    ['--json', ['--json']],
+  ])('recover, %s: the secret is saved in a 0600 file and not printed', async (_mode, globals) => {
+    mockClient.accounts.recover.mockResolvedValueOnce(withWebhookSecret(recovered(1)));
+
+    await run(recoverCommand, path, ['--name', 'r', '--webhook-url', HOOK, '--yes'], globals);
+
+    const file = `${path}.keys/default-r.webhook-secret`;
+    expect(capture.stdout + capture.stderr).not.toContain(WEBHOOK_SECRET);
+    expect(capture.stdout + capture.stderr).toContain(file);
+    expect(readFileSync(file, 'utf8')).toBe(`${WEBHOOK_SECRET}\n`);
+    expect(fileMode(file)).toBe(0o600);
+  });
+
+  it('recover revokes nothing when the secret has nowhere to go', async () => {
+    writeFileSync(`${path}.keys`, 'a file where the folder would go');
+    const argv = ['--name', 'r', '--webhook-url', HOOK, '--yes'];
+    const err = await runError(recoverCommand, path, argv);
+    expect(err.code).toBe('CONFIGURATION');
+    expect(mockClient.accounts.recover).not.toHaveBeenCalled();
   });
 
   it('the pending request records the URL while the request is in flight', async () => {
@@ -160,7 +187,7 @@ describe('--webhook-url and withdrawals:write', () => {
     ]);
 
     expect(err.code).toBe('INVALID_INPUT');
-    expect(err.suggestion).toContain('--webhook-url "https://other.example.com/hooks"');
+    expect(err.suggestion).toContain('--webhook-url https://other.example.com/hooks');
     expect(mockClient.accounts.issueKey).not.toHaveBeenCalled();
   });
 
@@ -170,9 +197,10 @@ describe('--webhook-url and withdrawals:write', () => {
     expect(mockClient.accounts.issueKey).not.toHaveBeenCalled();
   });
 
-  it('nine scopes, withdrawals:write among them, are accepted; ten are refused', async () => {
+  it('every user scope at once, withdrawals:write among them, is accepted; one more is refused', async () => {
     expect(ACCOUNT_KEY_SCOPES).toContain('withdrawals:write');
-    expect(ACCOUNT_KEY_SCOPES).toHaveLength(9);
+    // 9 in SDK 0.7.0, more since: the limit is the SDK's own list.
+    expect(ACCOUNT_KEY_SCOPES.length).toBeGreaterThanOrEqual(9);
     mockClient.accounts.issueKey.mockResolvedValueOnce(issued());
     await run(
       createKeyCommand,
@@ -184,8 +212,8 @@ describe('--webhook-url and withdrawals:write', () => {
       scopes: [...ACCOUNT_KEY_SCOPES],
     });
 
-    const ten = [...ACCOUNT_KEY_SCOPES, 'extra:scope'].join(',');
-    const err = await runError(createKeyCommand, path, ['--name', 'all', '--scopes', ten]);
+    const tooMany = [...ACCOUNT_KEY_SCOPES, 'extra:scope'].join(',');
+    const err = await runError(createKeyCommand, path, ['--name', 'all', '--scopes', tooMany]);
     expect(err.code).toBe('INVALID_INPUT');
   });
 });

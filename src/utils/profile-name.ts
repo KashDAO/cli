@@ -20,6 +20,9 @@ import { z } from 'zod';
  */
 const RESERVED_PROFILE_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
 
+/** Names a file system reads as this folder and the one above it. */
+const PATH_SEGMENTS = new Set(['.', '..']);
+
 /** Profile name validator — keeps file structure deterministic. */
 export const profileNameSchema = z
   .string()
@@ -29,6 +32,9 @@ export const profileNameSchema = z
   .refine((name) => !RESERVED_PROFILE_NAMES.has(name), {
     message:
       'profile name uses a reserved word (__proto__, constructor, prototype) — would walk the object prototype chain',
+  })
+  .refine((name) => !PATH_SEGMENTS.has(name), {
+    message: 'profile name cannot be "." or ".."',
   });
 
 /** Whether `name` is a valid profile name. */

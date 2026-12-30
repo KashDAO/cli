@@ -356,6 +356,27 @@ describe('kash withdraw', () => {
     expect(client.withdrawals.create).not.toHaveBeenCalled();
   });
 
+  // Mutation: read a null bound as 0 in `renderRepeatQuote`.
+  it.each([
+    ['no figure at all', { maxNetworkFeeAtomic: null, maxBridgeCostAtomic: null }],
+    ['no network fee', { maxNetworkFeeAtomic: null }],
+    ['no bridge cost', { maxBridgeCostAtomic: null }],
+  ])('a repeat whose quote has %s says the fees are not known, never 0', async (_l, bounds) => {
+    const client = moneyClient();
+    client.withdrawals.quote.mockResolvedValueOnce({
+      ...QUOTE,
+      ...bounds,
+      minimumDeliveredAtomic: null,
+      refusal: { code: 'WITHDRAWAL_BELOW_MINIMUM', detail: 'Withdraw more.' },
+    });
+    process.stdin.isTTY = true;
+    question.mockResolvedValueOnce('n');
+    await run(withdrawCommand, ['0.01', '--to', ADDRESS, '--idempotency-key', 'w-small']);
+    expect(capture.stdout).toMatch(/Fees at most +not known\n/);
+    expect(capture.stdout).toMatch(/Arrives at least +not known\n/);
+    expect(capture.stdout).toContain('Kash would refuse a new withdrawal now: Withdraw more.');
+  });
+
   it('a quote that names a refusal stops before the create', async () => {
     const client = moneyClient();
     client.withdrawals.quote.mockResolvedValueOnce({

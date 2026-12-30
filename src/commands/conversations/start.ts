@@ -12,6 +12,7 @@ import {
   withIdempotencyOptions,
   type IdempotencyFlags,
 } from '../../utils/idempotency.js';
+import { nextCommand } from '../../utils/next-command.js';
 import { log, print, printJson, style } from '../../utils/output.js';
 
 import { toConversationCliError } from './shared.js';
@@ -56,6 +57,6 @@ Examples:
     );
     print(`  ${style.dim('Idem. key  ')} ${idempotencyKey}`);
     log.info(
-      `Send your idea: kash conversations send ${conversation.id} "<your market idea>" --wait`
+      `Send your idea: ${nextCommand(['conversations', 'send', conversation.id])} "<your market idea>" --wait`
     );
   });

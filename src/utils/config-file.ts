@@ -101,7 +101,7 @@ export type CliConfig = z.infer<typeof cliConfigSchema>;
 
 /**
  * The config file. `currentProfile` is intentionally optional (no
- * `.default()`) so the source-attribution logic in `pickProfileName` can
+ * `.default()`) so the source-attribution logic in `activeProfile` can
  * distinguish "user explicitly persisted `default` via `kash config use
  * default`" (source: 'file') from "we fell through to the built-in default
  * because the file didn't carry a `currentProfile` field" (source:

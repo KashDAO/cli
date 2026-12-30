@@ -20,6 +20,8 @@ import { clearConfigField } from '../../utils/config-store.js';
 import { readGlobals } from '../../utils/global-options.js';
 import { log, printJson } from '../../utils/output.js';
 
+import type { ResolvedConfig } from '../../utils/config-store.js';
+
 type RevokeOptions = {
   self?: boolean;
 };
@@ -44,7 +46,7 @@ Examples:
     if ((keyId === undefined) === !self) {
       throw new CliValidationError(
         'Pass exactly one of <keyId> or --self.',
-        'kash keys revoke <keyId> revokes a key with the account secret; kash keys revoke --self revokes the key this run sends.',
+        'With <keyId> it revokes a key with the account secret; with --self, the key this run sends.',
         'keyId'
       );
     }
@@ -69,13 +71,13 @@ Examples:
     }
 
     let cleared = false;
-    let fromEnv = false;
+    let source: ResolvedConfig['sources']['apiKey'] = 'unset';
     try {
       const { client, config } = await buildClient({ requireAuth: true, globals });
       await client.apiKeys.revokeSelf();
-      // Only a key the profile holds is removed; KASH_API_KEY is the caller's to unset.
-      fromEnv = config.sources.apiKey === 'env';
-      if (!fromEnv) {
+      // Only a key the profile holds is removed; the variable and the file are the caller's.
+      source = config.sources.apiKey;
+      if (source === 'file') {
         await clearConfigField('apiKey', profileWriteOptions(config, globals));
         cleared = true;
       }
@@ -88,5 +90,6 @@ Examples:
     }
     log.success('The API key this run sent is revoked. It stops authenticating within 60 seconds.');
     if (cleared) log.info('It is removed from the profile.');
-    if (fromEnv) log.warn('It came from KASH_API_KEY: unset it.');
+    if (source === 'env') log.warn('It came from KASH_API_KEY: unset it.');
+    if (source === 'key-file') log.warn('It came from the file --key-from names: delete the file.');
   });

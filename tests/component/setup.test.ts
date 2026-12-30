@@ -22,6 +22,8 @@ vi.mock('@inquirer/prompts', () => ({
 vi.mock('../../src/utils/config-store.js', () => ({
   updateConfig: vi.fn(),
   setCurrentProfile: vi.fn(),
+  listProfiles: vi.fn(),
+  readProfileState: vi.fn(),
 }));
 
 vi.mock('../../src/utils/client.js', () => ({
@@ -29,7 +31,8 @@ vi.mock('../../src/utils/client.js', () => ({
 }));
 
 const { input, confirm, password } = await import('@inquirer/prompts');
-const { updateConfig, setCurrentProfile } = await import('../../src/utils/config-store.js');
+const { updateConfig, setCurrentProfile, listProfiles, readProfileState } =
+  await import('../../src/utils/config-store.js');
 const { buildClient } = await import('../../src/utils/client.js');
 const { setupCommand } = await import('../../src/commands/setup.js');
 
@@ -38,6 +41,7 @@ const confirmMock = vi.mocked(confirm);
 const passwordMock = vi.mocked(password);
 const updateConfigMock = vi.mocked(updateConfig);
 const setCurrentProfileMock = vi.mocked(setCurrentProfile);
+const listProfilesMock = vi.mocked(listProfiles);
 const buildClientMock = vi.mocked(buildClient);
 
 const VALID_KEY = 'kash_live_abcdefghijklmnopqrstuvwxyz123456';
@@ -67,6 +71,12 @@ describe('kash setup', () => {
     passwordMock.mockReset();
     updateConfigMock.mockReset();
     setCurrentProfileMock.mockReset();
+    listProfilesMock
+      .mockReset()
+      .mockResolvedValue({ current: 'default', source: 'default', profiles: [] });
+    vi.mocked(readProfileState)
+      .mockReset()
+      .mockResolvedValue({ stored: {}, account: {} as never });
     buildClientMock.mockReset();
 
     // Make sure tests don't accidentally pick up the developer's env.

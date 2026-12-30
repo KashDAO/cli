@@ -7,8 +7,8 @@
  * Mutations (run by hand in P3-4, owed for the combined pass): return a
  * replayed key as issued in `src/utils/agent-account.ts` -> "AS-69: keys
  * create handles a replay as signup does"; store the key without `--store`
- * in `src/commands/keys/create.ts` -> "AS-69: keys create prints the key
- * once; --store saves it and prints the prefix".
+ * in `src/commands/keys/create.ts` -> "AS-69: keys create
+ * --show-key prints the key once; --store saves it and prints the prefix".
  */
 
 import { writeFileSync } from 'node:fs';
@@ -18,6 +18,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toCliError, type CliError } from '../../src/errors.js';
 import { agentAccountFile } from '../../src/utils/agent-account-store.js';
 import { configureOutput } from '../../src/utils/output.js';
+
+import { bareCommands } from '../support/bare-commands.js';
 
 import {
   API_KEY,
@@ -100,12 +102,19 @@ describe('kash keys', () => {
   });
 
   describe('create', () => {
-    it('AS-69: keys create prints the key once; --store saves it and prints the prefix', async () => {
+    it('AS-69: keys create --show-key prints the key once; --store saves it and prints the prefix', async () => {
       const path = tmpConfigPath();
       agentProfile(path);
       mockClient.accounts.issueKey.mockResolvedValueOnce(issued(OTHER_API_KEY, OTHER_KEY_ID));
 
-      await keys(path, ['create', '--name', 'worker', '--scopes', 'markets:read,trades:read']);
+      await keys(path, [
+        'create',
+        '--name',
+        'worker',
+        '--scopes',
+        'markets:read,trades:read',
+        '--show-key',
+      ]);
 
       expect(mockClient.accounts.issueKey).toHaveBeenCalledWith(
         SIGNUP_ID,
@@ -127,12 +136,12 @@ describe('kash keys', () => {
       expect(capture.stdout + capture.stderr).toContain(OTHER_API_KEY.slice(0, 14));
     });
 
-    it('--json carries the key, and with --store only its prefix', async () => {
+    it('--json --show-key carries the key, and with --store only its prefix', async () => {
       const path = tmpConfigPath();
       agentProfile(path);
       mockClient.accounts.issueKey.mockResolvedValue(issued(OTHER_API_KEY, OTHER_KEY_ID));
 
-      await keys(path, ['create', '--name', 'worker'], ['--json']);
+      await keys(path, ['create', '--name', 'worker', '--show-key'], ['--json']);
       expect(parseJsonStdout(capture)).toMatchObject({
         id: OTHER_KEY_ID,
         key: OTHER_API_KEY,
@@ -171,7 +180,7 @@ describe('kash keys', () => {
       await keysError(path, ['create', '--name', 'worker']);
       expect(readProfile(path).keyRequestPending?.name).toBe('worker');
 
-      await keys(path, ['create', '--name', 'worker'], ['--json']);
+      await keys(path, ['create', '--name', 'worker', '--show-key'], ['--json']);
 
       const [first, resumed, fresh] = server.sent;
       expect(resumed?.key).toBe(first?.key);
@@ -193,8 +202,8 @@ describe('kash keys', () => {
       writeProfile(path, { apiKey: API_KEY });
       const error = await keysError(path, ['create', '--name', 'worker']);
       expect(error.code).toBe('CONFIGURATION');
-      expect(error.suggestion).toBe(
-        "Keys for a person's account are made in the webapp; an agent account starts with kash signup."
+      expect(bareCommands(error.suggestion)).toBe(
+        "Keys for a person's account are made in the webapp; an agent account starts with `kash signup --accept-terms <YYYY-MM-DD>`."
       );
       expect(mockClient.accounts.issueKey).not.toHaveBeenCalled();
     });
@@ -211,8 +220,8 @@ describe('kash keys', () => {
       );
       const error = await keysError(path, ['create', '--name', 'sixth']);
       expect(error.code).toBe('CONFLICT');
-      expect(error.suggestion).toContain('kash keys revoke');
-      expect(error.suggestion).toContain('kash recover');
+      expect(bareCommands(error.suggestion)).toContain('kash keys revoke');
+      expect(bareCommands(error.suggestion)).toContain('kash recover');
     });
 
     it('AS-84: when the pending request cannot be cleared, the API refusal is still the error, with a warning', async () => {
@@ -233,7 +242,7 @@ describe('kash keys', () => {
       const error = await keysError(path, ['create', '--name', 'sixth']);
       expect(error.code).toBe('CONFLICT');
       expect(error.message).toBe('The account holds 5 active keys.');
-      expect(error.suggestion).toContain('kash keys revoke');
+      expect(bareCommands(error.suggestion)).toContain('kash keys revoke');
       // The warning names why the clear failed (round 3 finding 8), never the file's text.
       expect(capture.stderr).toContain(
         'Could not clear the refused key request from the profile (CONFIGURATION)'
@@ -312,9 +321,9 @@ describe('kash keys', () => {
       const error = await keysError(path, ['create', '--name', 'w']);
       expect(error.code).toBe('CONFLICT');
       expect(error.message).toContain('24 hours');
-      expect(error.suggestion).toContain('kash keys list');
-      expect(error.suggestion).toContain('kash keys revoke');
-      expect(error.suggestion).toContain('kash recover');
+      expect(bareCommands(error.suggestion)).toContain('kash keys list');
+      expect(bareCommands(error.suggestion)).toContain('kash keys revoke');
+      expect(bareCommands(error.suggestion)).toContain('kash recover');
       expect(mockClient.accounts.issueKey).not.toHaveBeenCalled();
       // The request is dropped, so the next run starts afresh with a new key.
       expect(readProfile(path).keyRequestPending).toBeUndefined();

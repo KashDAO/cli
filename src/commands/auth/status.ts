@@ -11,9 +11,12 @@
 
 import { Command } from 'commander';
 
+import { firstKeyAdvice } from '../../errors.js';
+import { noteRunIdentity } from '../../utils/client.js';
 import { agentAccountView, readConfig, type AgentAccountView } from '../../utils/config-store.js';
 import { agentAccountLines, redact } from '../../utils/formatting.js';
 import { readGlobals } from '../../utils/global-options.js';
+import { nextCommand } from '../../utils/next-command.js';
 import { log, print, printJson, style } from '../../utils/output.js';
 
 export const statusCommand = new Command('status')
@@ -32,7 +35,9 @@ Examples:
     const config = await readConfig({
       ...(globals.profile === undefined ? {} : { profile: globals.profile }),
       ...(globals.configPath === undefined ? {} : { configPath: globals.configPath }),
+      keyFrom: globals.keyFrom,
     });
+    noteRunIdentity(globals, config);
     // The secret never leaves this view: an id, whether one is stored, and its file.
     const agentAccount = agentAccountView(config);
 
@@ -61,17 +66,14 @@ Examples:
 
     if (!config.apiKey) {
       log.warn(`No API key configured for profile "${config.profile}".`);
-      log.detail(
-        'Hint',
-        "Run 'kash setup' for the wizard, or 'kash auth set-key' for the bare key. Or set KASH_API_KEY."
-      );
+      log.detail('Hint', firstKeyAdvice());
       if (agentAccount.secretStored) printAgentAccount(agentAccount);
       return;
     }
 
     print(`${style.success('✓')} API key configured (profile: ${config.profile})`);
     print(
-      `  ${style.dim('Note      ')} not verified against the server — run \`kash health\` to probe`
+      `  ${style.dim('Note      ')} not verified against the server — run \`${nextCommand('health')}\` to probe`
     );
     print(`  ${style.dim('API key   ')} ${redact(config.apiKey)} (${config.sources.apiKey})`);
     print(`  ${style.dim('Profile   ')} ${config.profile} (${config.sources.profile})`);

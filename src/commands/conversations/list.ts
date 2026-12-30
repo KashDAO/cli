@@ -13,6 +13,7 @@ import {
   parsePositiveInt,
   readGlobals,
 } from '../../utils/global-options.js';
+import { nextCommand } from '../../utils/next-command.js';
 import { log, print, printJson, writeNdjson } from '../../utils/output.js';
 
 import { toConversationCliError } from './shared.js';
@@ -86,7 +87,7 @@ Examples:
       return;
     }
     if (page.data.length === 0) {
-      log.info('No conversations yet. Start one with `kash conversations start`.');
+      log.info(`No conversations yet. Start one with \`${nextCommand('conversations start')}\`.`);
       return;
     }
     renderTable(page.data);
